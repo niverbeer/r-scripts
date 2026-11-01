@@ -5,6 +5,7 @@ local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -518,20 +519,32 @@ track(UIS.InputBegan:Connect(function(input, processed)
         end
         return
     end
-    if not processed and input.UserInputType == Enum.UserInputType.Keyboard
-        and input.KeyCode == Aim.Key then
-        aiming = true
+    if not processed and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        if Aim.Enabled then aiming = true end
     end
 end))
 
 track(UIS.InputEnded:Connect(function(input)
-    if input.KeyCode == Aim.Key then aiming = false end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then aiming = false end
 end))
 
 ----------------------------------------------------------------
--- SILENT AIM FOV PREVIEW
+-- SILENT AIM + WALLBANG
 ----------------------------------------------------------------
-local SA = { Enabled = false, FOV = 150, HitChance = 100, ShowFOV = true, Chest = false }
+local SA = {
+    Enabled = false,
+    FOV = 150,
+    HitChance = 100,
+    ShowFOV = true,
+    Chest = false,
+    VisibleOnly = false,
+    TeamCheck = true,
+    Wallbang = 12,
+    Prediction = true,
+    Speed = 900,
+    InstantHit = false,
+    Tracer = true,
+}
 
 local saGui = Instance.new("ScreenGui")
 saGui.Name = "FatalitySilentFOV"
@@ -562,6 +575,238 @@ track(RunService.RenderStepped:Connect(function()
     saCircle.Size = UDim2.fromOffset(SA.FOV * 2, SA.FOV * 2)
     saCircle.Visible = SA.Enabled and SA.ShowFOV
 end))
+
+-- remote discovery
+local Events = ReplicatedStorage:FindFirstChild("Events")
+
+if not Events then
+    task.spawn(function()
+        Events = ReplicatedStorage:WaitForChild("Events", 20)
+    end)
+end
+
+local watched = {}
+
+local function watchRemotes()
+    table.clear(watched)
+    if not Events then return end
+    for _, v in ipairs(Events:GetChildren()) do
+        if v:IsA("RemoteEvent") then
+            watched[v] = true
+        end
+    end
+end
+
+local saRay = RaycastParams.new()
+saRay.FilterType = Enum.RaycastFilterType.Exclude
+
+local function saPart(char)
+    if SA.Chest then
+        return char:FindFirstChild("UpperTorso")
+            or char:FindFirstChild("Torso")
+            or char:FindFirstChild("HumanoidRootPart")
+    end
+    return char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function saVisible(char, part)
+    local cam = workspace.CurrentCamera
+    if not cam then return true end
+    local filter = { char }
+    if player.Character then table.insert(filter, player.Character) end
+    saRay.FilterDescendantsInstances = filter
+    return workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, saRay) == nil
+end
+
+local function saTarget()
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+
+    local center = screenCenter()
+    local best, bestD = nil, SA.FOV
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then
+            local char = p.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+            if hum and hum.Health > 0 then
+                local teamOK = true
+                if SA.TeamCheck and p.Team ~= nil and p.Team == player.Team then
+                    teamOK = false
+                end
+
+                local part = teamOK and saPart(char) or nil
+
+                if part then
+                    local sp, onScreen = cam:WorldToScreenPoint(part.Position)
+
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+
+                        if d <= bestD then
+                            if not SA.VisibleOnly or saVisible(char, part) then
+                                best = part
+                                bestD = d
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+-- spoofed origin + direction
+local function saAim(part)
+    local cam = workspace.CurrentCamera
+    local from = cam.CFrame.Position
+    local pos = part.Position
+
+    if SA.Prediction then
+        local dist = (pos - from).Magnitude
+        pos = pos + part.AssemblyLinearVelocity * (dist / math.max(SA.Speed, 1))
+    end
+
+    local dir = pos - from
+    if dir.Magnitude < 0.01 then
+        dir = cam.CFrame.LookVector
+    else
+        dir = dir.Unit
+    end
+
+    local origin = from
+
+    if SA.Wallbang > 0 then
+        local dist = (pos - from).Magnitude
+        local back = math.min(SA.Wallbang, dist - 1)
+        if back > 0 then
+            origin = pos - dir * back
+        end
+    end
+
+    return origin, dir
+end
+
+local lastTracer = 0
+
+local function saTracer(from, to)
+    if not SA.Tracer then return end
+    local now = os.clock()
+    if now - lastTracer < 0.02 then return end
+    lastTracer = now
+
+    local dist = (to - from).Magnitude
+    if dist < 1 then return end
+
+    local part = Instance.new("Part")
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.CastShadow = false
+    part.Material = Enum.Material.Neon
+    part.Color = ACCENT
+    part.Transparency = 0.3
+    part.Size = Vector3.new(0.06, 0.06, dist)
+    part.CFrame = CFrame.lookAt(from + (to - from) / 2, to)
+    part.Parent = workspace
+
+    task.delay(0.14, function()
+        if part and part.Parent then part:Destroy() end
+    end)
+end
+
+local saRestore
+
+local function saHook()
+    if saRestore then return end
+    watchRemotes()
+
+    if Events then
+        track(Events.ChildAdded:Connect(watchRemotes))
+    end
+
+    saRestore = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+
+        if checkcaller() or not SA.Enabled then
+            return saRestore(self, ...)
+        end
+
+        if method == "Raycast" and SA.InstantHit and self == workspace then
+            local target = saTarget()
+            if target then
+                local args = table.pack(...)
+                if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
+                    args[2] = (target.Position - args[1]).Unit * 2500
+                    setnamecallmethod(method)
+                    return saRestore(self, table.unpack(args, 1, args.n))
+                end
+            end
+            return saRestore(self, ...)
+        end
+
+        if method ~= "FireServer" or not watched[self] then
+            return saRestore(self, ...)
+        end
+
+        local args = table.pack(...)
+
+        -- damage remote: <any>, <any>, <tool>, <any>, <n>, <part>, <origin>, <dir>
+        if args.n >= 8
+            and typeof(args[6]) == "Instance"
+            and args[6]:IsA("BasePart")
+            and typeof(args[7]) == "Vector3"
+            and typeof(args[8]) == "Vector3" then
+            local target = saTarget()
+
+            if target and math.random(1, 100) <= SA.HitChance then
+                local origin, dir = saAim(target)
+                args[6] = target
+                args[7] = origin
+                args[8] = dir
+
+                local cam = workspace.CurrentCamera
+                if cam then saTracer(cam.CFrame.Position, target.Position) end
+
+                setnamecallmethod(method)
+                return saRestore(self, table.unpack(args, 1, args.n))
+            end
+            return saRestore(self, ...)
+        end
+
+        -- shot remote: <any>, <any>, <tool>, <any>, <origin>, { dirs }
+        if args.n >= 6
+            and typeof(args[5]) == "Vector3"
+            and type(args[6]) == "table"
+            and typeof(args[6][1]) == "Vector3" then
+            local target = saTarget()
+
+            if target and math.random(1, 100) <= SA.HitChance then
+                local origin, dir = saAim(target)
+                args[5] = origin
+                for i = 1, #args[6] do
+                    if typeof(args[6][i]) == "Vector3" then
+                        args[6][i] = dir
+                    end
+                end
+                setnamecallmethod(method)
+                return saRestore(self, table.unpack(args, 1, args.n))
+            end
+        end
+
+        return saRestore(self, ...)
+    end))
+end
+
+local function saUnhook()
+    if not saRestore then return end
+    pcall(function() hookmetamethod(game, "__namecall", saRestore) end)
+    saRestore = nil
+end
 
 ----------------------------------------------------------------
 -- ANTI-AIM
@@ -991,14 +1236,15 @@ local function build()
 
     refreshKey()
 
-    addToggle(pages["Rage"], "Silent Aim Preview", false, function(on)
+    addToggle(pages["Rage"], "Silent Aim", false, function(on)
         SA.Enabled = on
+        if on then saHook() end
     end)
 
     addAdjuster(pages["Rage"], "Silent FOV",
         function() return SA.FOV end,
         function(v) SA.FOV = v end,
-        50, 500, 25)
+        50, 600, 25)
 
     addAdjuster(pages["Rage"], "Hit Chance",
         function() return SA.HitChance end,
@@ -1011,6 +1257,31 @@ local function build()
 
     addToggle(pages["Rage"], "Silent Target Chest", false, function(on)
         SA.Chest = on
+    end)
+
+    addToggle(pages["Rage"], "Silent Visible Only", false, function(on)
+        SA.VisibleOnly = on
+    end)
+
+    addToggle(pages["Rage"], "Silent Team Check", true, function(on)
+        SA.TeamCheck = on
+    end)
+
+    addAdjuster(pages["Rage"], "Wallbang Distance",
+        function() return SA.Wallbang end,
+        function(v) SA.Wallbang = v end,
+        0, 80, 4)
+
+    addToggle(pages["Rage"], "Silent Prediction", true, function(on)
+        SA.Prediction = on
+    end)
+
+    addToggle(pages["Rage"], "Silent Tracer", true, function(on)
+        SA.Tracer = on
+    end)
+
+    addToggle(pages["Rage"], "Instant Hit", false, function(on)
+        SA.InstantHit = on
     end)
 
     addToggle(pages["Rage"], "Anti-Aim", false, function(on)
@@ -1062,6 +1333,7 @@ local function build()
         pcall(function()
             RunService:UnbindFromRenderStep("FatalityAimStep")
         end)
+        saUnhook()
         stopSpin()
         clearConns()
         esp(false)
