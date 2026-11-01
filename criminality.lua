@@ -539,11 +539,13 @@ local SA = {
     Chest = false,
     VisibleOnly = false,
     TeamCheck = true,
-    Wallbang = 12,
+    Wallbang = true,
+    Penetration = 3,
     Prediction = true,
     Speed = 900,
     InstantHit = false,
-    Tracer = true,
+    Tracer = false,
+    Debug = false,
 }
 
 local saGui = Instance.new("ScreenGui")
@@ -576,29 +578,18 @@ track(RunService.RenderStepped:Connect(function()
     saCircle.Visible = SA.Enabled and SA.ShowFOV
 end))
 
--- remote discovery
-local Events = ReplicatedStorage:FindFirstChild("Events")
-
-if not Events then
-    task.spawn(function()
-        Events = ReplicatedStorage:WaitForChild("Events", 20)
-    end)
-end
-
-local watched = {}
-
-local function watchRemotes()
-    table.clear(watched)
-    if not Events then return end
-    for _, v in ipairs(Events:GetChildren()) do
-        if v:IsA("RemoteEvent") then
-            watched[v] = true
-        end
-    end
+local function isWatched(inst)
+    if typeof(inst) ~= "Instance" then return false end
+    if not inst:IsA("RemoteEvent") then return false end
+    local p = inst.Parent
+    return p ~= nil and p.Name == "Events" and p.Parent == ReplicatedStorage
 end
 
 local saRay = RaycastParams.new()
 saRay.FilterType = Enum.RaycastFilterType.Exclude
+
+local saAimRay = RaycastParams.new()
+saAimRay.FilterType = Enum.RaycastFilterType.Exclude
 
 local function saPart(char)
     if SA.Chest then
@@ -659,7 +650,8 @@ local function saTarget()
     return best
 end
 
--- spoofed origin + direction
+-- Steps the origin past each obstacle along the ray, up to SA.Penetration.
+-- Counts anything solid: limbs, props, vehicles, terrain. No distance cap.
 local function saAim(part)
     local cam = workspace.CurrentCamera
     local from = cam.CFrame.Position
@@ -679,11 +671,37 @@ local function saAim(part)
 
     local origin = from
 
-    if SA.Wallbang > 0 then
-        local dist = (pos - from).Magnitude
-        local back = math.min(SA.Wallbang, dist - 1)
-        if back > 0 then
-            origin = pos - dir * back
+    if SA.Wallbang and SA.Penetration > 0 then
+        local targetDist = (pos - from).Magnitude
+        local passed = {}
+
+        for _ = 1, SA.Penetration do
+            local filter = {}
+            if player.Character then table.insert(filter, player.Character) end
+            for _, v in ipairs(passed) do table.insert(filter, v) end
+            saAimRay.FilterDescendantsInstances = filter
+
+            local hit = workspace:Raycast(origin, dir * 5000, saAimRay)
+            if not hit then break end
+
+            local inst = hit.Instance
+            if inst == part then break end
+            if part.Parent and inst:IsDescendantOf(part.Parent) then break end
+
+            table.insert(passed, inst)
+
+            local parent = inst.Parent
+            if parent and parent:IsA("Model") and parent:FindFirstChildOfClass("Humanoid") then
+                table.insert(passed, parent)
+            end
+
+            origin = hit.Position + dir * 0.08
+
+            if (origin - from).Magnitude >= targetDist - 0.5 then break end
+        end
+
+        if (origin - pos).Magnitude < 0.5 then
+            origin = pos - dir * 0.5
         end
     end
 
@@ -719,93 +737,197 @@ local function saTracer(from, to)
     end)
 end
 
-local saRestore
-
-local function saHook()
-    if saRestore then return end
-    watchRemotes()
-
-    if Events then
-        track(Events.ChildAdded:Connect(watchRemotes))
+-- returns true when args were modified
+local function saRewrite(args)
+    -- damage: <any> <any> <tool> <any> <n> <part> <origin> <dir>
+    if args.n >= 8
+        and typeof(args[6]) == "Instance"
+        and args[6]:IsA("BasePart")
+        and typeof(args[7]) == "Vector3"
+        and typeof(args[8]) == "Vector3" then
+        local target = saTarget()
+        if target and math.random(1, 100) <= SA.HitChance then
+            local origin, dir = saAim(target)
+            args[6] = target
+            args[7] = origin
+            args[8] = dir
+            local cam = workspace.CurrentCamera
+            if cam then saTracer(cam.CFrame.Position, target.Position) end
+            return true, "damage"
+        end
+        return false
     end
 
-    saRestore = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-
-        if checkcaller() or not SA.Enabled then
-            return saRestore(self, ...)
+    -- shot: <any> <any> <tool> <any> <origin> { dirs }
+    if args.n >= 6
+        and typeof(args[5]) == "Vector3"
+        and type(args[6]) == "table"
+        and typeof(args[6][1]) == "Vector3" then
+        local target = saTarget()
+        if target and math.random(1, 100) <= SA.HitChance then
+            local origin, dir = saAim(target)
+            args[5] = origin
+            local bullets = {}
+            for i = 1, #args[6] do bullets[i] = dir end
+            args[6] = bullets
+            return true, "shot"
         end
+        return false
+    end
 
-        if method == "Raycast" and SA.InstantHit and self == workspace then
-            local target = saTarget()
-            if target then
-                local args = table.pack(...)
-                if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
-                    args[2] = (target.Position - args[1]).Unit * 2500
-                    setnamecallmethod(method)
-                    return saRestore(self, table.unpack(args, 1, args.n))
-                end
-            end
-            return saRestore(self, ...)
+    return false
+end
+
+local saRestoreNamecall, saRestoreIndex
+local saWrappers = {}
+local saEffectTable, saOldEffect
+local saEffectOK = false
+local saFires = 0
+
+local function saDebugFire(inst, args)
+    if not SA.Debug then return end
+    print(string.format(
+        "[fatality] fire %s n=%d a5=%s a6=%s a7=%s a8=%s",
+        inst.Name, args.n, typeof(args[5]), typeof(args[6]), typeof(args[7]), typeof(args[8])
+    ))
+end
+
+local function saHandleNamecall(self, method, ...)
+    if checkcaller() or not SA.Enabled or method ~= "FireServer" or not isWatched(self) then
+        return nil
+    end
+
+    local args = table.pack(...)
+    saFires += 1
+    saDebugFire(self, args)
+
+    local changed = saRewrite(args)
+    if changed then
+        setnamecallmethod(method)
+        return saRestoreNamecall(self, table.unpack(args, 1, args.n))
+    end
+    return nil
+end
+
+local function saEffectHook()
+    local Modules = ReplicatedStorage:FindFirstChild("Modules")
+    local GC = Modules and Modules:FindFirstChild("GunClient")
+    if not GC or typeof(GC) ~= "table" then return false end
+
+    local ok, mt = pcall(getrawmetatable, GC)
+    if not ok or type(mt) ~= "table" or type(mt.__index) ~= "table" then return false end
+
+    local newFn = mt.__index.new
+    if type(newFn) ~= "function" then return false end
+
+    local found
+    for i = 1, 80 do
+        local ok2, up = pcall(getupvalue, newFn, i)
+        if not ok2 or up == nil then break end
+        if type(up) == "table" and type(rawget(up, "Effect")) == "function" then
+            found = up
+            break
         end
+    end
+    if not found then return false end
 
-        if method ~= "FireServer" or not watched[self] then
-            return saRestore(self, ...)
-        end
+    saEffectTable = found
+    saOldEffect = rawget(found, "Effect")
 
+    found.Effect = function(self2, kind, ...)
         local args = table.pack(...)
-
-        -- damage remote: <any>, <any>, <tool>, <any>, <n>, <part>, <origin>, <dir>
-        if args.n >= 8
-            and typeof(args[6]) == "Instance"
-            and args[6]:IsA("BasePart")
-            and typeof(args[7]) == "Vector3"
-            and typeof(args[8]) == "Vector3" then
+        if SA.Enabled and kind == "Shoot"
+            and type(args[6]) == "table" and typeof(args[5]) == "Vector3" then
             local target = saTarget()
-
             if target and math.random(1, 100) <= SA.HitChance then
-                local origin, dir = saAim(target)
-                args[6] = target
-                args[7] = origin
-                args[8] = dir
-
+                local _, dir = saAim(target)
+                local bullets = {}
+                for i = 1, #args[6] do bullets[i] = dir end
+                args[6] = bullets
                 local cam = workspace.CurrentCamera
                 if cam then saTracer(cam.CFrame.Position, target.Position) end
-
-                setnamecallmethod(method)
-                return saRestore(self, table.unpack(args, 1, args.n))
             end
-            return saRestore(self, ...)
         end
+        return saOldEffect(self2, kind, table.unpack(args, 1, args.n))
+    end
 
-        -- shot remote: <any>, <any>, <tool>, <any>, <origin>, { dirs }
-        if args.n >= 6
-            and typeof(args[5]) == "Vector3"
-            and type(args[6]) == "table"
-            and typeof(args[6][1]) == "Vector3" then
-            local target = saTarget()
+    saEffectOK = true
+    return true
+end
 
-            if target and math.random(1, 100) <= SA.HitChance then
-                local origin, dir = saAim(target)
-                args[5] = origin
-                for i = 1, #args[6] do
-                    if typeof(args[6][i]) == "Vector3" then
-                        args[6][i] = dir
+local function saHook()
+    if saRestoreNamecall or saRestoreIndex then return end
+
+    local ok, err = pcall(function()
+        saRestoreNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+
+            if method == "Raycast" and SA.Enabled and SA.InstantHit and self == workspace then
+                local target = saTarget()
+                if target then
+                    local args = table.pack(...)
+                    if typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
+                        args[2] = (target.Position - args[1]).Unit * 2500
+                        setnamecallmethod(method)
+                        return saRestoreNamecall(self, table.unpack(args, 1, args.n))
                     end
                 end
-                setnamecallmethod(method)
-                return saRestore(self, table.unpack(args, 1, args.n))
+                return saRestoreNamecall(self, ...)
             end
-        end
 
-        return saRestore(self, ...)
-    end))
+            local res = saHandleNamecall(self, method, ...)
+            if res ~= nil then return res end
+            return saRestoreNamecall(self, ...)
+        end))
+
+        saRestoreIndex = hookmetamethod(game, "__index", newcclosure(function(t, k)
+            if not checkcaller() and SA.Enabled and k == "FireServer" and isWatched(t) then
+                local w = saWrappers[t]
+                if not w then
+                    local orig = saRestoreIndex(t, k)
+                    w = newcclosure(function(self, ...)
+                        local res = saHandleNamecall(self, "FireServer", ...)
+                        if res ~= nil then return res end
+                        return orig(self, ...)
+                    end)
+                    saWrappers[t] = w
+                end
+                return w
+            end
+            return saRestoreIndex(t, k)
+        end))
+    end)
+
+    if not ok then
+        warn("[fatality] silent aim hook failed: " .. tostring(err))
+    end
+
+    local effOK = pcall(saEffectHook)
+    if not effOK or not saEffectOK then
+        SA.Tracer = true
+    end
+
+    print(string.format(
+        "[fatality] hooks: namecall=%s index=%s effect=%s",
+        tostring(saRestoreNamecall ~= nil), tostring(saRestoreIndex ~= nil), tostring(saEffectOK)
+    ))
 end
 
 local function saUnhook()
-    if not saRestore then return end
-    pcall(function() hookmetamethod(game, "__namecall", saRestore) end)
-    saRestore = nil
+    if saEffectTable and saOldEffect then
+        pcall(function() saEffectTable.Effect = saOldEffect end)
+        saEffectTable, saOldEffect = nil, nil
+    end
+    if saRestoreNamecall then
+        pcall(function() hookmetamethod(game, "__namecall", saRestoreNamecall) end)
+        saRestoreNamecall = nil
+    end
+    if saRestoreIndex then
+        pcall(function() hookmetamethod(game, "__index", saRestoreIndex) end)
+        saRestoreIndex = nil
+    end
+    table.clear(saWrappers)
+    saEffectOK = false
 end
 
 ----------------------------------------------------------------
@@ -1267,21 +1389,32 @@ local function build()
         SA.TeamCheck = on
     end)
 
-    addAdjuster(pages["Rage"], "Wallbang Distance",
-        function() return SA.Wallbang end,
-        function(v) SA.Wallbang = v end,
-        0, 80, 4)
+    addToggle(pages["Rage"], "Wallbang", true, function(on)
+        SA.Wallbang = on
+    end)
+
+    addAdjuster(pages["Rage"], "Penetration",
+        function() return SA.Penetration end,
+        function(v) SA.Penetration = v end,
+        0, 12, 1)
 
     addToggle(pages["Rage"], "Silent Prediction", true, function(on)
         SA.Prediction = on
     end)
 
-    addToggle(pages["Rage"], "Silent Tracer", true, function(on)
+    addToggle(pages["Rage"], "Silent Tracer", false, function(on)
         SA.Tracer = on
     end)
 
     addToggle(pages["Rage"], "Instant Hit", false, function(on)
         SA.InstantHit = on
+    end)
+
+    addToggle(pages["Rage"], "Silent Debug", false, function(on)
+        SA.Debug = on
+        if on then
+            print("[fatality] debug on, hooked fires:", saFires)
+        end
     end)
 
     addToggle(pages["Rage"], "Anti-Aim", false, function(on)
