@@ -34199,7 +34199,7 @@ safeModeSection:AddToggle('MiscCheatDetect', {
 
 safeModeSection:AddToggle('MiscSafeMode', {
     Text = "Safe mode",
-    Default = true,
+    Default = false,
     Tooltip = "Blocks every feature marked with a warning",
     Callback = function(state)
         safeMode.Enabled = state
