@@ -1,6 +1,6 @@
 --[[
 
-shout out 1dxty0 (https://t.me/CornHour ya should buy her art) / atomic for beatiful drain mascot arts <3 (dont delete this if u going to post somewhere..)
+
 
 ]]--
 
