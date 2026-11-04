@@ -34188,7 +34188,7 @@ local safeModeSection = settingsPage:AddColumnGroupbox(3, "Safe Mode")
 
 safeModeSection:AddToggle('MiscCheatDetect', {
     Text = "Cheat detect",
-    Default = true,
+    Default = false,
     Tooltip = "Marks players in the player list when they play a known cheat animation.",
     Callback = function(state)
         if type(environment.DrainCheatDetectSet) == 'function' then
