@@ -1,5 +1,5 @@
 --=====================================================================
---  NICKS-ESPADA  |  SAKURA STAND FLY + TP + DIM
+--  NICKS-ESPADA  |  SAKURA STAND FLY + TP + DIM + FARM
 --  Client-side. Press F (or tap FLY) to toggle fly.
 --=====================================================================
 
@@ -28,15 +28,22 @@ local S = {
     conns  = {},
     drag   = false,
     sdrag  = false,
+    fdrag  = false,
     ents   = {},
     newSet = {},
     saved  = {},
     places = {},
     dims   = {},
+    boxes  = {},
+    farmOn = false,
+    farmed = 0,
+    delay  = 0.35,
+    prompt = true,
+    hit    = false,
     nameCache = setmetatable({}, {__mode = "k"}),
 }
 
-local buildDims, refreshDims, refreshList
+local buildDims, refreshDims, refreshList, refreshFarm
 
 local function hum()
     local c = LP.Character
@@ -77,9 +84,7 @@ end
 local function displayName(d)
     local cached = S.nameCache[d]
     if cached then return cached end
-
     local out
-
     for _, attr in ipairs({"DisplayName", "Name", "NPCName", "Title", "EntityName"}) do
         local ok, v = pcall(function() return d:GetAttribute(attr) end)
         if ok then
@@ -87,7 +92,6 @@ local function displayName(d)
             if t then out = t break end
         end
     end
-
     if not out then
         for _, c in ipairs(d:GetChildren()) do
             if c:IsA("StringValue") and c.Value ~= ""
@@ -97,7 +101,6 @@ local function displayName(d)
             end
         end
     end
-
     if not out then
         for _, c in ipairs(d:GetDescendants()) do
             if c:IsA("BillboardGui") or c:IsA("SurfaceGui") then
@@ -106,23 +109,17 @@ local function displayName(d)
             end
         end
     end
-
     if not out then
         local h = d:FindFirstChildOfClass("Humanoid")
         if h then out = clean(h.DisplayName) end
     end
-
-    if not out and not GENERIC[d.Name] and #d.Name > 2 then
-        out = clean(d.Name)
-    end
-
+    if not out and not GENERIC[d.Name] and #d.Name > 2 then out = clean(d.Name) end
     if not out then
         local p = d.Parent
         if p and p ~= workspace and not GENERIC[p.Name] then
             out = clean(d.Name .. " · " .. p.Name)
         end
     end
-
     out = out or d.Name
     S.nameCache[d] = out
     return out
@@ -252,17 +249,104 @@ end
 
 local function joinPlace(id)
     id = tonumber(id)
-    if not id then return end
-    if game.PlaceId == id then
-        return
-    end
+    if not id or game.PlaceId == id then return end
     setOn(false)
-    local ok = pcall(function()
-        TeleportService:TeleportAsync(id, {LP})
-    end)
-    if not ok then
-        pcall(function() TeleportService:Teleport(id, LP) end)
+    local ok = pcall(function() TeleportService:TeleportAsync(id, {LP}) end)
+    if not ok then pcall(function() TeleportService:Teleport(id, LP) end) end
+end
+
+--==================== FARM ====================
+
+local BOX_KEYS = {
+    "box", "crate", "chest", "gift", "present",
+    "parcel", "loot", "bag", "case",
+}
+
+local function findBoxes()
+    local out, claimed = {}, {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if #out >= 60 then break end
+        if (d:IsA("BasePart") or d:IsA("Model"))
+        and not (LP.Character and d:IsDescendantOf(LP.Character)) then
+            local n = d.Name:lower()
+            local hit = false
+            for _, k in ipairs(BOX_KEYS) do
+                if n:find(k, 1, true) then hit = true break end
+            end
+            if hit then
+                local skip = false
+                local a = d.Parent
+                while a and a ~= workspace do
+                    if claimed[a] then skip = true break end
+                    a = a.Parent
+                end
+                if not skip then
+                    local pos = resolvePos(d)
+                    if pos then
+                        claimed[d] = true
+                        table.insert(out, {name = d.Name, obj = d, pos = pos})
+                    end
+                end
+            end
+        end
     end
+    local r = root()
+    if r then
+        local p = r.Position
+        table.sort(out, function(a, b)
+            return (a.pos - p).Magnitude < (b.pos - p).Magnitude
+        end)
+    end
+    return out
+end
+
+local function takeBox(b)
+    local r = root()
+    if not r then return end
+    r.AssemblyLinearVelocity = Vector3.zero
+    r.CFrame = CFrame.new(b.pos + Vector3.new(0, 2, 0))
+    S.farmed += 1
+
+    if S.prompt and fireproximityprompt then
+        local p = b.obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if p then pcall(fireproximityprompt, p) end
+    end
+
+    local cd = b.obj:FindFirstChildWhichIsA("ClickDetector", true)
+    if cd and fireclickdetector then pcall(fireclickdetector, cd) end
+
+    if S.hit then
+        local c = LP.Character
+        local tool = c and c:FindFirstChildOfClass("Tool")
+        if tool then pcall(function() tool:Activate() end) end
+    end
+end
+
+local function setFarm(v)
+    if v == S.farmOn then return end
+    S.farmOn = v
+    if v then
+        setOn(false)
+        task.spawn(function()
+            while S.farmOn and not S.dead do
+                local boxes = findBoxes()
+                S.boxes = boxes
+                refreshFarm()
+                local r = root()
+                for _, b in ipairs(boxes) do
+                    if not S.farmOn or S.dead then break end
+                    if b.obj.Parent and r and r.Parent then
+                        if (b.pos - r.Position).Magnitude > 6 then
+                            takeBox(b)
+                        end
+                        task.wait(S.delay)
+                    end
+                end
+                task.wait(0.6)
+            end
+        end)
+    end
+    updateUI()
 end
 
 --==================== GUI ====================
@@ -300,7 +384,6 @@ local function notify(name)
             if c:IsA("Frame") then c:Destroy() break end
         end
     end
-
     local t = mk("Frame", {
         Size = UDim2.fromOffset(240, 32),
         BackgroundColor3 = Color3.fromRGB(24, 22, 30),
@@ -324,7 +407,6 @@ local function notify(name)
         TextColor3 = Color3.fromRGB(235, 230, 245),
         Text = "NEW: " .. name,
     }, t)
-
     task.delay(4.2, function()
         if t and t.Parent then
             Tween:Create(t, TweenInfo.new(0.4), {BackgroundTransparency = 1}):Play()
@@ -373,16 +455,16 @@ mk("UIListLayout", {
     SortOrder = Enum.SortOrder.LayoutOrder,
 }, tabRow)
 
-local flyTab, tpTab, dimTab
+local flyTab, tpTab, dimTab, farmTab
 
 local function tabBtn(order, label, id)
     local b = mk("TextButton", {
-        Size = UDim2.fromOffset(72, 24),
+        Size = UDim2.fromOffset(52, 24),
         LayoutOrder = order,
         BackgroundColor3 = Color3.fromRGB(33, 31, 43),
         BorderSizePixel = 0,
         Font = Enum.Font.GothamBold,
-        TextSize = 10,
+        TextSize = 9,
         TextColor3 = Color3.fromRGB(150, 145, 165),
         Text = label,
         AutoButtonColor = false,
@@ -396,15 +478,18 @@ local function tabBtn(order, label, id)
         elseif id == "dim" then
             pcall(buildDims)
             refreshDims()
+        elseif id == "farm" then
+            refreshFarm()
         end
         updateUI()
     end)
     return b
 end
 
-flyTab = tabBtn(1, "FLY", "fly")
-tpTab  = tabBtn(2, "TP", "tp")
-dimTab = tabBtn(3, "DIM", "dim")
+flyTab  = tabBtn(1, "FLY", "fly")
+tpTab   = tabBtn(2, "TP", "tp")
+dimTab  = tabBtn(3, "DIM", "dim")
+farmTab = tabBtn(4, "FARM", "farm")
 
 --==================== FLY PAGE ====================
 
@@ -476,10 +561,10 @@ local kb = mk("TextButton", {
 }, flyPage)
 mk("UICorner", {CornerRadius = UDim.new(0, 6)}, kb)
 
-local function smallToggle(x, label)
+local function smallToggle(parent, x, y, w, label)
     local b = mk("TextButton", {
-        Size = UDim2.fromOffset(110, 22),
-        Position = UDim2.fromOffset(x, 98),
+        Size = UDim2.fromOffset(w, 22),
+        Position = UDim2.fromOffset(x, y),
         BackgroundColor3 = Color3.fromRGB(33, 31, 43),
         BorderSizePixel = 0,
         Font = Enum.Font.Gotham,
@@ -487,13 +572,13 @@ local function smallToggle(x, label)
         TextColor3 = Color3.fromRGB(160, 155, 175),
         Text = label,
         AutoButtonColor = false,
-    }, flyPage)
+    }, parent)
     mk("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
     return b
 end
 
-local faceBtn = smallToggle(0,   "Face cam: ON")
-local animBtn = smallToggle(118, "Pose: OFF")
+local faceBtn = smallToggle(flyPage, 0, 98, 110, "Face cam: ON")
+local animBtn = smallToggle(flyPage, 118, 98, 110, "Pose: OFF")
 
 local PADX, PADY = 22, 128
 local function padBtn(col, row, label, key)
@@ -639,7 +724,6 @@ local firstScan = true
 local function collect()
     local out = {}
     local seen = {}
-
     local function add(name, obj, tag)
         local n = name
         if seen[name] then
@@ -650,14 +734,12 @@ local function collect()
         end
         table.insert(out, {name = n, obj = obj, tag = tag})
     end
-
     for _, pl in ipairs(Players:GetPlayers()) do
         if pl ~= LP and pl.Character then
             local hrp = pl.Character:FindFirstChild("HumanoidRootPart")
             if hrp then add(pl.DisplayName ~= "" and pl.DisplayName or pl.Name, hrp, "P") end
         end
     end
-
     for _, d in ipairs(workspace:GetDescendants()) do
         if #out > 600 then break end
         if d:IsA("Model") and d ~= LP.Character and not d:FindFirstAncestorOfClass("Model") then
@@ -666,7 +748,6 @@ local function collect()
             end
         end
     end
-
     table.sort(out, function(a, b)
         if a.tag ~= b.tag then return a.tag == "P" end
         return a.name:lower() < b.name:lower()
@@ -677,10 +758,8 @@ end
 local function scan()
     local out = collect()
     S.ents = out
-
     local names = {}
     for _, e in ipairs(out) do names[e.name] = true end
-
     if not firstScan then
         local added = 0
         for n in pairs(names) do
@@ -693,7 +772,6 @@ local function scan()
     end
     prev = names
     firstScan = false
-
     if S.tab == "tp" then refreshList() end
 end
 
@@ -804,7 +882,6 @@ mk("UICorner", {CornerRadius = UDim.new(0, 6)}, dimList)
 mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, dimList)
 mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, dimList)
 
--- separate places (real dimensions)
 local PLACES = {
     {name = "Hueco Mundo", id = 84838919023953},
     {name = "Main Map (leave dim)", id = MAIN_PLACE},
@@ -862,13 +939,11 @@ end
 
 buildDims = function()
     local hits, portals = {}, {}
-
     for _, d in ipairs(workspace:GetDescendants()) do
         if d:IsA("BasePart") or d:IsA("Model") or d:IsA("Folder") then
             if not (LP.Character and d:IsDescendantOf(LP.Character)) then
                 local key = norm(d.Name)
                 local path = pathOf(d)
-
                 if path ~= "" then
                     for k, display in pairs(DIM_SET) do
                         if #k > 3 and path:find(k, 1, true) then
@@ -879,7 +954,6 @@ buildDims = function()
                         end
                     end
                 end
-
                 if key ~= "" and #portals < 40 then
                     for _, pk in ipairs(PORTAL_KEYS) do
                         if key:find(pk, 1, true) then
@@ -897,20 +971,11 @@ buildDims = function()
             end
         end
     end
-
     local out = {}
-    for _, p in ipairs(PLACES) do
-        table.insert(out, {name = p.name, id = p.id, kind = "place"})
-    end
-    for _, p in ipairs(S.places) do
-        table.insert(out, {name = p.name, id = p.id, kind = "place", mine = true})
-    end
-    for _, s in ipairs(S.saved) do
-        table.insert(out, {name = s.name, pos = s.pos, kind = "saved"})
-    end
-    for _, p in ipairs(portals) do
-        table.insert(out, {name = p.name, pos = p.pos, kind = "portal"})
-    end
+    for _, p in ipairs(PLACES) do table.insert(out, {name = p.name, id = p.id, kind = "place"}) end
+    for _, p in ipairs(S.places) do table.insert(out, {name = p.name, id = p.id, kind = "place", mine = true}) end
+    for _, s in ipairs(S.saved) do table.insert(out, {name = s.name, pos = s.pos, kind = "saved"}) end
+    for _, p in ipairs(portals) do table.insert(out, {name = p.name, pos = p.pos, kind = "portal"}) end
     local missing = 0
     for _, n in ipairs(DIM_NAMES) do
         local f = hits[norm(n)]
@@ -938,7 +1003,6 @@ refreshDims = function()
         if found then live += 1 end
         if q == "" or d.name:lower():find(q, 1, true) then
             shown += 1
-
             local txt, col, bg
             if isPlace then
                 txt = "→ " .. d.name
@@ -956,7 +1020,6 @@ refreshDims = function()
                     or (d.kind == "portal" and Color3.fromRGB(150, 220, 255) or Color3.fromRGB(205, 200, 215))
                 bg = d.kind == "saved" and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44)
             end
-
             local row = mk("TextButton", {
                 Size = UDim2.new(1, 0, 0, 22),
                 LayoutOrder = shown,
@@ -971,14 +1034,10 @@ refreshDims = function()
                 AutoButtonColor = false,
             }, dimList)
             mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
-
             if isPlace then
                 row.MouseButton1Click:Connect(function()
-                    if d.id == game.PlaceId then
-                        notify("already in " .. d.name)
-                    else
-                        joinPlace(d.id)
-                    end
+                    if d.id == game.PlaceId then notify("already in " .. d.name)
+                    else joinPlace(d.id) end
                 end)
             elseif found then
                 row.MouseButton1Click:Connect(function() tpTo(d.pos) end)
@@ -1012,6 +1071,139 @@ savePlace.MouseButton1Click:Connect(function()
     refreshDims()
 end)
 
+--==================== FARM PAGE ====================
+
+local farmPage = mk("Frame", {
+    Size = UDim2.new(1, -12, 1, -68),
+    Position = UDim2.fromOffset(6, 62),
+    BackgroundTransparency = 1,
+    Visible = false,
+}, main)
+
+local farmBtn = mk("TextButton", {
+    Size = UDim2.fromOffset(228, 30),
+    BackgroundColor3 = Color3.fromRGB(40, 37, 50),
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = Color3.fromRGB(200, 195, 215),
+    Text = "FARM: OFF",
+    AutoButtonColor = false,
+}, farmPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, farmBtn)
+
+mk("TextLabel", {
+    Size = UDim2.fromOffset(90, 14),
+    Position = UDim2.fromOffset(0, 40),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextColor3 = Color3.fromRGB(130, 125, 145),
+    Text = "DELAY",
+}, farmPage)
+
+local dVal = mk("TextLabel", {
+    Size = UDim2.fromOffset(90, 14),
+    Position = UDim2.fromOffset(138, 40),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    TextColor3 = Color3.fromRGB(255, 123, 176),
+    Text = "0.35",
+}, farmPage)
+
+local fTrack = mk("Frame", {
+    Size = UDim2.fromOffset(228, 6),
+    Position = UDim2.fromOffset(0, 56),
+    BackgroundColor3 = Color3.fromRGB(40, 37, 50),
+    BorderSizePixel = 0,
+}, farmPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 3)}, fTrack)
+
+local fFill = mk("Frame", {
+    Size = UDim2.fromScale((S.delay - 0.1) / 1.4, 1),
+    BackgroundColor3 = Color3.fromRGB(255, 123, 176),
+    BorderSizePixel = 0,
+}, fTrack)
+mk("UICorner", {CornerRadius = UDim.new(0, 3)}, fFill)
+
+local promptBtn = smallToggle(farmPage, 0, 70, 110, "Prompt: ON")
+local hitBtn = smallToggle(farmPage, 118, 70, 110, "Hit: OFF")
+
+local farmCount = mk("TextLabel", {
+    Size = UDim2.fromOffset(228, 14),
+    Position = UDim2.fromOffset(0, 100),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextColor3 = Color3.fromRGB(110, 105, 125),
+    Text = "0 boxes / 0 taken",
+}, farmPage)
+
+local farmList = mk("ScrollingFrame", {
+    Size = UDim2.fromOffset(228, 168),
+    Position = UDim2.fromOffset(0, 116),
+    BackgroundColor3 = Color3.fromRGB(26, 24, 33),
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Color3.fromRGB(255, 123, 176),
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, farmPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, farmList)
+mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, farmList)
+mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, farmList)
+
+refreshFarm = function()
+    for _, c in ipairs(farmList:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+    local me = root()
+    local n = 0
+    for _, b in ipairs(S.boxes) do
+        n += 1
+        local dist = me and math.floor((b.pos - me.Position).Magnitude) or 0
+        local row = mk("TextButton", {
+            Size = UDim2.new(1, 0, 0, 22),
+            LayoutOrder = n,
+            BackgroundColor3 = Color3.fromRGB(35, 33, 44),
+            BorderSizePixel = 0,
+            Font = Enum.Font.Gotham,
+            TextSize = 10,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            TextColor3 = Color3.fromRGB(215, 205, 225),
+            Text = "  " .. b.name .. "   " .. dist .. "st",
+            AutoButtonColor = false,
+        }, farmList)
+        mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
+        row.MouseButton1Click:Connect(function() tpTo(b.pos) end)
+    end
+    farmCount.Text = string.format("%d boxes / %d taken", #S.boxes, S.farmed)
+end
+
+farmBtn.MouseButton1Click:Connect(function() setFarm(not S.farmOn) end)
+
+promptBtn.MouseButton1Click:Connect(function()
+    S.prompt = not S.prompt
+    updateUI()
+end)
+
+hitBtn.MouseButton1Click:Connect(function()
+    S.hit = not S.hit
+    updateUI()
+end)
+
+fTrack.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1
+    or i.UserInputType == Enum.UserInputType.Touch then
+        S.fdrag = true
+    end
+end)
+
 --==================== UI STATE ====================
 
 local function paintTab(b, active)
@@ -1035,24 +1227,41 @@ updateUI = function()
 
     faceBtn.Text = "Face cam: " .. (S.face and "ON" or "OFF")
     faceBtn.TextColor3 = S.face and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(160, 155, 175)
-
     animBtn.Text = "Pose: " .. (S.anim and "ON" or "OFF")
     animBtn.TextColor3 = S.anim and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(160, 155, 175)
+
+    if S.farmOn then
+        farmBtn.Text = "FARM: ON"
+        farmBtn.BackgroundColor3 = Color3.fromRGB(255, 123, 176)
+        farmBtn.TextColor3 = Color3.fromRGB(25, 20, 28)
+    else
+        farmBtn.Text = "FARM: OFF"
+        farmBtn.BackgroundColor3 = Color3.fromRGB(40, 37, 50)
+        farmBtn.TextColor3 = Color3.fromRGB(200, 195, 215)
+    end
+    dVal.Text = string.format("%.2f", S.delay)
+    fFill.Size = UDim2.fromScale((S.delay - 0.1) / 1.4, 1)
+    promptBtn.Text = "Prompt: " .. (S.prompt and "ON" or "OFF")
+    promptBtn.TextColor3 = S.prompt and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(160, 155, 175)
+    hitBtn.Text = "Hit: " .. (S.hit and "ON" or "OFF")
+    hitBtn.TextColor3 = S.hit and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(160, 155, 175)
 
     flyPage.Visible = S.tab == "fly"
     tpPage.Visible = S.tab == "tp"
     dimPage.Visible = S.tab == "dim"
+    farmPage.Visible = S.tab == "farm"
 
     paintTab(flyTab, S.tab == "fly")
     paintTab(tpTab, S.tab == "tp")
     paintTab(dimTab, S.tab == "dim")
+    paintTab(farmTab, S.tab == "farm")
 
     local n = 0
     local now = os.clock()
     for _, exp in pairs(S.newSet) do
         if exp > now then n += 1 end
     end
-    tpTab.Text = n > 0 and ("TP (" .. n .. ")") or "TP"
+    tpTab.Text = n > 0 and ("TP(" .. n .. ")") or "TP"
 end
 
 btn.MouseButton1Click:Connect(function() setOn(not S.on) end)
@@ -1104,7 +1313,7 @@ S.conns.capture = UIS.InputBegan:Connect(function(i)
     updateUI()
 end)
 
---==================== DRAG + SLIDER ====================
+--==================== DRAG + SLIDERS ====================
 
 bar.InputBegan:Connect(function(i)
     if i.UserInputType == Enum.UserInputType.MouseButton1
@@ -1138,13 +1347,19 @@ S.conns.changed = UIS.InputChanged:Connect(function(i)
             S.speed = math.clamp(math.floor(10 + rel * 190), 10, 200)
             updateUI()
         end
+
+        if S.fdrag then
+            local rel = (pos.X - fTrack.AbsolutePosition.X) / fTrack.AbsoluteSize.X
+            S.delay = math.clamp(math.floor((0.1 + rel * 1.4) * 100 + 0.5) / 100, 0.1, 1.5)
+            updateUI()
+        end
     end
 end)
 
 S.conns.up = UIS.InputEnded:Connect(function(i)
     if i.UserInputType == Enum.UserInputType.MouseButton1
     or i.UserInputType == Enum.UserInputType.Touch then
-        S.drag, S.sdrag = false, false
+        S.drag, S.sdrag, S.fdrag = false, false, false
     end
 end)
 
@@ -1186,6 +1401,7 @@ end)
 _G.__SakuraFly = {
     destroy = function()
         S.dead = true
+        S.farmOn = false
         setOn(false)
         stopFall()
         for _, c in pairs(S.conns) do
