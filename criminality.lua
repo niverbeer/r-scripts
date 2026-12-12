@@ -7,11 +7,14 @@ local Players  = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS      = game:GetService("UserInputService")
 local Tween    = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
 
 local LP  = Players.LocalPlayer
 local Cam = workspace.CurrentCamera
 
 if _G.__SakuraFly and _G.__SakuraFly.destroy then pcall(_G.__SakuraFly.destroy) end
+
+local MAIN_PLACE = 8534845015
 
 local S = {
     on     = false,
@@ -28,6 +31,7 @@ local S = {
     ents   = {},
     newSet = {},
     saved  = {},
+    places = {},
     dims   = {},
     nameCache = setmetatable({}, {__mode = "k"}),
 }
@@ -105,15 +109,11 @@ local function displayName(d)
 
     if not out then
         local h = d:FindFirstChildOfClass("Humanoid")
-        if h then
-            out = clean(h.DisplayName)
-        end
+        if h then out = clean(h.DisplayName) end
     end
 
-    if not out then
-        if not GENERIC[d.Name] and #d.Name > 2 then
-            out = clean(d.Name)
-        end
+    if not out and not GENERIC[d.Name] and #d.Name > 2 then
+        out = clean(d.Name)
     end
 
     if not out then
@@ -248,6 +248,21 @@ local function tpTo(pos)
         local r2 = root()
         if r2 then r2.AssemblyLinearVelocity = Vector3.zero end
     end)
+end
+
+local function joinPlace(id)
+    id = tonumber(id)
+    if not id then return end
+    if game.PlaceId == id then
+        return
+    end
+    setOn(false)
+    local ok = pcall(function()
+        TeleportService:TeleportAsync(id, {LP})
+    end)
+    if not ok then
+        pcall(function() TeleportService:Teleport(id, LP) end)
+    end
 end
 
 --==================== GUI ====================
@@ -736,20 +751,33 @@ local dimPage = mk("Frame", {
     Visible = false,
 }, main)
 
-local dimSearch = makeSearch(dimPage, 0, 148)
+local dimSearch = makeSearch(dimPage, 0, 104)
 
-local saveBtn = mk("TextButton", {
-    Size = UDim2.fromOffset(74, 24),
-    Position = UDim2.fromOffset(154, 0),
+local savePos = mk("TextButton", {
+    Size = UDim2.fromOffset(58, 24),
+    Position = UDim2.fromOffset(110, 0),
     BackgroundColor3 = Color3.fromRGB(33, 31, 43),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
-    TextSize = 10,
+    TextSize = 9,
     TextColor3 = Color3.fromRGB(255, 123, 176),
-    Text = "SAVE HERE",
+    Text = "SAVE POS",
     AutoButtonColor = false,
 }, dimPage)
-mk("UICorner", {CornerRadius = UDim.new(0, 6)}, saveBtn)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, savePos)
+
+local savePlace = mk("TextButton", {
+    Size = UDim2.fromOffset(58, 24),
+    Position = UDim2.fromOffset(170, 0),
+    BackgroundColor3 = Color3.fromRGB(33, 31, 43),
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 9,
+    TextColor3 = Color3.fromRGB(190, 150, 255),
+    Text = "SAVE DIM",
+    AutoButtonColor = false,
+}, dimPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, savePlace)
 
 local dimCount = mk("TextLabel", {
     Size = UDim2.fromOffset(228, 14),
@@ -775,6 +803,12 @@ local dimList = mk("ScrollingFrame", {
 mk("UICorner", {CornerRadius = UDim.new(0, 6)}, dimList)
 mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, dimList)
 mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, dimList)
+
+-- separate places (real dimensions)
+local PLACES = {
+    {name = "Hueco Mundo", id = 84838919023953},
+    {name = "Main Map (leave dim)", id = MAIN_PLACE},
+}
 
 local DIM_NAMES = {
     "Hueco Mundo", "Las Noches", "Wall Eyes", "Forgotten Sanctuary",
@@ -865,6 +899,12 @@ buildDims = function()
     end
 
     local out = {}
+    for _, p in ipairs(PLACES) do
+        table.insert(out, {name = p.name, id = p.id, kind = "place"})
+    end
+    for _, p in ipairs(S.places) do
+        table.insert(out, {name = p.name, id = p.id, kind = "place", mine = true})
+    end
     for _, s in ipairs(S.saved) do
         table.insert(out, {name = s.name, pos = s.pos, kind = "saved"})
     end
@@ -890,30 +930,37 @@ refreshDims = function()
         if c:IsA("TextButton") then c:Destroy() end
     end
     local q = dimSearch.Text:lower()
-    local shown, matched = 0, 0
+    local shown, live = 0, 0
     local me = root()
     for _, d in ipairs(S.dims) do
-        local found = d.pos ~= nil
-        if found then matched += 1 end
+        local isPlace = d.kind == "place"
+        local found = isPlace or d.pos ~= nil
+        if found then live += 1 end
         if q == "" or d.name:lower():find(q, 1, true) then
             shown += 1
-            local prefix = d.kind == "saved" and "SAVED  "
-                or (d.kind == "portal" and "PAD  " or (found and "  " or "x "))
-            local txt = prefix .. d.name
-            if found and me then
-                txt ..= "   " .. math.floor((d.pos - me.Position).Magnitude) .. "st"
+
+            local txt, col, bg
+            if isPlace then
+                txt = "→ " .. d.name
+                if d.id == game.PlaceId then txt ..= "  (you are here)" end
+                col = Color3.fromRGB(200, 165, 255)
+                bg = Color3.fromRGB(42, 36, 52)
             elseif not found then
-                txt ..= "   —"
+                txt = "x " .. d.name .. "   —"
+                col = Color3.fromRGB(110, 105, 125)
+                bg = Color3.fromRGB(35, 33, 44)
+            else
+                txt = (d.kind == "saved" and "SAVED  " or (d.kind == "portal" and "PAD  " or "  ")) .. d.name
+                if me then txt ..= "   " .. math.floor((d.pos - me.Position).Magnitude) .. "st" end
+                col = d.kind == "saved" and Color3.fromRGB(255, 170, 205)
+                    or (d.kind == "portal" and Color3.fromRGB(150, 220, 255) or Color3.fromRGB(205, 200, 215))
+                bg = d.kind == "saved" and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44)
             end
-            local col = Color3.fromRGB(205, 200, 215)
-            if not found then col = Color3.fromRGB(110, 105, 125)
-            elseif d.kind == "saved" then col = Color3.fromRGB(255, 170, 205)
-            elseif d.kind == "portal" then col = Color3.fromRGB(150, 220, 255) end
 
             local row = mk("TextButton", {
                 Size = UDim2.new(1, 0, 0, 22),
                 LayoutOrder = shown,
-                BackgroundColor3 = d.kind == "saved" and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44),
+                BackgroundColor3 = bg,
                 BorderSizePixel = 0,
                 Font = Enum.Font.Gotham,
                 TextSize = 10,
@@ -924,24 +971,42 @@ refreshDims = function()
                 AutoButtonColor = false,
             }, dimList)
             mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
-            if found then
+
+            if isPlace then
+                row.MouseButton1Click:Connect(function()
+                    if d.id == game.PlaceId then
+                        notify("already in " .. d.name)
+                    else
+                        joinPlace(d.id)
+                    end
+                end)
+            elseif found then
                 row.MouseButton1Click:Connect(function() tpTo(d.pos) end)
             end
         end
     end
-    dimCount.Text = string.format("%d tp-able / %d saved / %d missing", matched, #S.saved, S.dimMissing or 0)
+    dimCount.Text = string.format("%d tp-able / %d saved dims / %d missing", live, #S.places, S.dimMissing or 0)
 end
 
 dimSearch:GetPropertyChangedSignal("Text"):Connect(function()
     if S.tab == "dim" then refreshDims() end
 end)
 
-saveBtn.MouseButton1Click:Connect(function()
+savePos.MouseButton1Click:Connect(function()
     local r = root()
     if not r then return end
     local nm = dimSearch.Text
     if nm == "" then nm = "Saved " .. (#S.saved + 1) end
     table.insert(S.saved, {name = nm, pos = r.Position})
+    dimSearch.Text = ""
+    pcall(buildDims)
+    refreshDims()
+end)
+
+savePlace.MouseButton1Click:Connect(function()
+    local nm = dimSearch.Text
+    if nm == "" then nm = "Place " .. game.PlaceId end
+    table.insert(S.places, {name = nm, id = game.PlaceId})
     dimSearch.Text = ""
     pcall(buildDims)
     refreshDims()
