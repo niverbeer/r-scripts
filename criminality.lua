@@ -31,6 +31,8 @@ local S = {
     dims   = {},
 }
 
+local buildDims, refreshDims, refreshList
+
 local function hum()
     local c = LP.Character
     return c and c:FindFirstChildOfClass("Humanoid")
@@ -180,7 +182,6 @@ local gui = mk("ScreenGui", {
 }, LP:WaitForChild("PlayerGui"))
 S.gui = gui
 
--- toast layer
 local toasts = mk("Frame", {
     Size = UDim2.fromOffset(240, 200),
     Position = UDim2.new(1, -16, 1, -16),
@@ -226,10 +227,9 @@ local function notify(name)
 
     task.delay(4.2, function()
         if t and t.Parent then
-            local tw = Tween:Create(t, TweenInfo.new(0.4), {BackgroundTransparency = 1})
-            local tw2 = Tween:Create(lbl, TweenInfo.new(0.4), {TextTransparency = 1})
-            tw:Play(); tw2:Play()
-            tw.Completed:Wait()
+            Tween:Create(t, TweenInfo.new(0.4), {BackgroundTransparency = 1}):Play()
+            Tween:Create(lbl, TweenInfo.new(0.4), {TextTransparency = 1}):Play()
+            task.wait(0.45)
             t:Destroy()
         end
     end)
@@ -584,7 +584,7 @@ local function scan()
     if S.tab == "tp" then refreshList() end
 end
 
-function refreshList()
+refreshList = function()
     for _, c in ipairs(list:GetChildren()) do
         if c:IsA("TextButton") then c:Destroy() end
     end
@@ -679,13 +679,12 @@ mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), Padd
 
 local DIM_NAMES = {
     "Hueco Mundo", "Las Noches", "Wall Eyes", "Forgotten Sanctuary",
-    "Red Mist Arena", "The Red Mist", "Depths", "The Pit", "Ruined City",
+    "Red Mist Arena", "Depths", "The Pit", "Ruined City",
     "Highest Peak", "Hall of Heroes", "Forgotten Groves", "Abandoned Shrine",
-    "Urahara's Shop", "Soul Society", "Seireitei", "Karakura",
+    "Urahara", "Soul Society", "Seireitei", "Karakura",
     "Battlefield", "Skateboard Park", "Guild Building", "Dark Alley",
     "Back Alley", "Laboratory", "Side Park", "Library", "Forest",
-    "Altar", "Basketball Court", "EAT N4", "Cave", "SFC", "BBQ3",
-    "Mod's Office", "Shop", "Park",
+    "Altar", "Basketball Court", "Cave", "BBQ3", "Shop", "Park",
 }
 
 local DIM_SET = {}
@@ -694,47 +693,81 @@ for _, n in ipairs(DIM_NAMES) do
 end
 
 local function norm(s)
-    return s:lower():gsub("%s", "")
+    return (s:lower():gsub("%s", ""))
 end
 
-local function buildDims()
-    local found = {}
+local function anchorOf(d)
+    if d:IsA("BasePart") then
+        return d.Position, d.Size.Magnitude
+    elseif d:IsA("Model") then
+        local ok, cf, size = pcall(function() return d:GetBoundingBox() end)
+        if ok and cf then return cf.Position, size.Magnitude end
+    elseif d:IsA("Folder") then
+        local best, bestVol = nil, 0
+        for _, x in ipairs(d:GetDescendants()) do
+            if x:IsA("BasePart") then
+                local v = x.Size.Magnitude
+                if v > bestVol then best, bestVol = x.Position, v end
+            end
+        end
+        return best, bestVol
+    end
+    return nil, 0
+end
+
+buildDims = function()
+    local exact, loose = {}, {}
+
     for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("BasePart") or d:IsA("Model") then
+        if d:IsA("BasePart") or d:IsA("Model") or d:IsA("Folder") then
             if not (LP.Character and d:IsDescendantOf(LP.Character)) then
                 local key = norm(d.Name)
-                if DIM_SET[key] then
-                    local vol, pos = 0, nil
-                    if d:IsA("BasePart") then
-                        vol = d.Size.Magnitude
-                        pos = d.Position
-                    else
-                        local ok, cf, size = pcall(function() return d:GetBoundingBox() end)
-                        if ok and cf then
-                            vol = size.Magnitude
-                            pos = cf.Position
+                if key ~= "" then
+                    local pos, vol = anchorOf(d)
+                    if pos then
+                        local hit = DIM_SET[key]
+                        if hit then
+                            if vol > (exact[key] and exact[key].vol or 0) then
+                                exact[key] = {vol = vol, pos = pos, name = hit}
+                            end
+                        elseif vol > 30 then
+                            for k, display in pairs(DIM_SET) do
+                                if #k > 3 and (key:find(k, 1, true) or k:find(key, 1, true)) then
+                                    if vol > (loose[k] and loose[k].vol or 0) then
+                                        loose[k] = {vol = vol, pos = pos, name = display}
+                                    end
+                                end
+                            end
                         end
-                    end
-                    if pos and vol > (found[key] and found[key].vol or 0) then
-                        found[key] = {vol = vol, pos = pos, name = DIM_SET[key]}
                     end
                 end
             end
         end
     end
 
+    local merged = {}
+    for k, v in pairs(loose) do merged[k] = v end
+    for k, v in pairs(exact) do merged[k] = v end
+
     local out = {}
     for _, s in ipairs(S.saved) do
         table.insert(out, {name = s.name, pos = s.pos, saved = true})
     end
+    local missing = 0
     for _, n in ipairs(DIM_NAMES) do
-        local f = found[norm(n)]
-        if f then table.insert(out, {name = f.name, pos = f.pos}) end
+        local f = merged[norm(n)]
+        if f then
+            table.insert(out, {name = f.name, pos = f.pos})
+        else
+            missing += 1
+            table.insert(out, {name = n, pos = nil})
+        end
     end
     S.dims = out
+    S.dimMissing = missing
 end
 
-function refreshDims()
+refreshDims = function()
     for _, c in ipairs(dimList:GetChildren()) do
         if c:IsA("TextButton") then c:Destroy() end
     end
@@ -744,7 +777,13 @@ function refreshDims()
     for _, d in ipairs(S.dims) do
         if q == "" or d.name:lower():find(q, 1, true) then
             shown += 1
-            local dist = me and math.floor((d.pos - me.Position).Magnitude) or 0
+            local found = d.pos ~= nil
+            local txt = (d.saved and "SAVED  " or (found and "  " or "x ")) .. d.name
+            if found and me then
+                txt ..= "   " .. math.floor((d.pos - me.Position).Magnitude) .. "st"
+            elseif not found then
+                txt ..= "   —"
+            end
             local row = mk("TextButton", {
                 Size = UDim2.new(1, 0, 0, 22),
                 LayoutOrder = shown,
@@ -754,15 +793,18 @@ function refreshDims()
                 TextSize = 10,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
-                TextColor3 = d.saved and Color3.fromRGB(255, 170, 205) or Color3.fromRGB(205, 200, 215),
-                Text = (d.saved and "SAVED  " or "  ") .. d.name .. "   " .. dist .. "st",
+                TextColor3 = not found and Color3.fromRGB(110, 105, 125)
+                    or (d.saved and Color3.fromRGB(255, 170, 205) or Color3.fromRGB(205, 200, 215)),
+                Text = txt,
                 AutoButtonColor = false,
             }, dimList)
             mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
-            row.MouseButton1Click:Connect(function() tpTo(d.pos) end)
+            if found then
+                row.MouseButton1Click:Connect(function() tpTo(d.pos) end)
+            end
         end
     end
-    dimCount.Text = string.format("%d locations  |  %d saved", #S.dims, #S.saved)
+    dimCount.Text = string.format("%d matched / %d saved", #S.dims - (S.dimMissing or 0), #S.saved)
 end
 
 dimSearch:GetPropertyChangedSignal("Text"):Connect(function()
