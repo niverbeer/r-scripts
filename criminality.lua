@@ -11,10 +11,17 @@ local Workspace = game:GetService("Workspace")
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
+local moveMouse = mousemoverel
+	or (syn and syn.mouse_move)
+	or (fluxus and fluxus.mousemoverel)
+
+local EXCLUDE = Enum.RaycastFilterType.Exclude
+	or Enum.RaycastFilterType.Blacklist
+
 local settings = {
 	-- Aim
 	AimEnabled = false,
-	AimToggleKey = Enum.KeyCode.F,
+	AimToggleKey = Enum.KeyCode.LeftAlt,
 	AimPart = "Head",
 	AimMode = "Projectile",
 	Prediction = true,
@@ -82,7 +89,9 @@ if oldGui then
 	oldGui:Destroy()
 end
 
-RunService:UnbindToRenderStep("AssistControlCenter_Update")
+pcall(function()
+	RunService:UnbindFromRenderStep("AssistControlCenter_Update")
+end)
 
 local screenGui = create("ScreenGui", {
 	Name = "AssistControlCenter",
@@ -97,6 +106,7 @@ local espContainer = create("Frame", {
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	Visible = false,
+	ZIndex = 1,
 }, screenGui)
 
 local fovCircle = create("Frame", {
@@ -124,6 +134,7 @@ local main = create("Frame", {
 	BackgroundColor3 = THEME.Background,
 	BorderSizePixel = 0,
 	Active = true,
+	ZIndex = 10,
 }, screenGui)
 
 addCorner(main, 10)
@@ -247,6 +258,7 @@ end
 
 local function setSetting(key, value)
 	if settings[key] == value then
+		refresh()
 		return
 	end
 
@@ -588,11 +600,10 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 			and input.KeyCode ~= Enum.KeyCode.Insert
 			and input.KeyCode ~= Enum.KeyCode.Unknown
 		then
-			setSetting(selectedBinding, input.KeyCode)
-		else
-			refresh()
+			settings[selectedBinding] = input.KeyCode
 		end
 
+		refresh()
 		return
 	end
 
@@ -848,6 +859,10 @@ end
 local movementSamples = {}
 local currentTarget = nil
 
+local aimRaycastParams = RaycastParams.new()
+aimRaycastParams.FilterType = EXCLUDE
+aimRaycastParams.IgnoreWater = true
+
 local function getAimPart(character)
 	if settings.AimPart == "Torso" then
 		return character:FindFirstChild("UpperTorso")
@@ -971,16 +986,12 @@ local function calculateAimPoint(character, root, aimPart, camera)
 end
 
 local function chooseTarget(camera)
-	local raycastParams = RaycastParams.new()
-	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
-	raycastParams.IgnoreWater = true
-
 	local filter = {}
 	if localPlayer.Character then
 		table.insert(filter, localPlayer.Character)
 	end
 
-	raycastParams.FilterDescendantsInstances = filter
+	aimRaycastParams.FilterDescendantsInstances = filter
 
 	local viewport = camera.ViewportSize
 	local screenCenter = Vector2.new(
@@ -1042,7 +1053,7 @@ local function chooseTarget(camera)
 			local result = Workspace:Raycast(
 				camera.CFrame.Position,
 				aimPart.Position - camera.CFrame.Position,
-				raycastParams
+				aimRaycastParams
 			)
 
 			if result and not result.Instance:IsDescendantOf(character) then
@@ -1126,16 +1137,32 @@ local function updateAim(deltaTime)
 		return
 	end
 
-	local desiredCFrame = CFrame.lookAt(
-		camera.CFrame.Position,
-		aimPoint
-	)
-
 	local alpha = 1 - math.exp(
 		-settings.AimResponsiveness * deltaTime
 	)
 
-	camera.CFrame = camera.CFrame:Lerp(desiredCFrame, alpha)
+	if moveMouse then
+		-- Feed the game's own mouse state so the aim sticks.
+		local screenPoint, onScreen =
+			camera:WorldToViewportPoint(aimPoint)
+
+		if not onScreen then
+			return
+		end
+
+		local deltaX = screenPoint.X - viewport.X * 0.5
+		local deltaY = screenPoint.Y - viewport.Y * 0.5
+
+		moveMouse(deltaX * alpha, deltaY * alpha)
+	else
+		-- Fallback for environments without mousemoverel.
+		local desiredCFrame = CFrame.lookAt(
+			camera.CFrame.Position,
+			aimPoint
+		)
+
+		camera.CFrame = camera.CFrame:Lerp(desiredCFrame, alpha)
+	end
 
 	activityLabel.Text = string.format(
 		"AIM • %s • %.0f ms",
@@ -1149,10 +1176,11 @@ end
 ----------------------------------------------------------------------
 
 table.insert(refreshers, function()
-	activityLabel.Text =
-		(settings.AimEnabled or settings.ESPEnabled)
-		and "ACTIVE"
-		or "READY"
+	if settings.AimEnabled or settings.ESPEnabled then
+		return
+	end
+
+	activityLabel.Text = "READY"
 end)
 
 selectPage("Aim")
