@@ -29,6 +29,7 @@ local S = {
     newSet = {},
     saved  = {},
     dims   = {},
+    nameCache = setmetatable({}, {__mode = "k"}),
 }
 
 local buildDims, refreshDims, refreshList
@@ -41,6 +42,90 @@ end
 local function root()
     local c = LP.Character
     return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+--==================== NAME RESOLUTION ====================
+
+local GENERIC = {
+    Dummy=true, Model=true, NPC=true, Entity=true, Humanoid=true,
+    Character=true, Rig=true, Part=true, Object=true, Hitbox=true,
+    RootPart=true, Torso=true, Mesh=true, Folder=true, Body=true,
+}
+
+local function clean(s)
+    if type(s) ~= "string" then return nil end
+    s = s:gsub("<[^>]->", ""):gsub("%s+", " ")
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" or #s > 44 then return nil end
+    if s:match("^%d+$") then return nil end
+    return s
+end
+
+local function guiText(node)
+    for _, x in ipairs(node:GetDescendants()) do
+        if x:IsA("TextLabel") then
+            local t = clean(x.Text)
+            if t then return t end
+        end
+    end
+end
+
+local function displayName(d)
+    local cached = S.nameCache[d]
+    if cached then return cached end
+
+    local out
+
+    for _, attr in ipairs({"DisplayName", "Name", "NPCName", "Title", "EntityName"}) do
+        local ok, v = pcall(function() return d:GetAttribute(attr) end)
+        if ok then
+            local t = clean(v)
+            if t then out = t break end
+        end
+    end
+
+    if not out then
+        for _, c in ipairs(d:GetChildren()) do
+            if c:IsA("StringValue") and c.Value ~= ""
+            and (c.Name == "Name" or c.Name == "DisplayName" or c.Name == "NPCName") then
+                out = clean(c.Value)
+                if out then break end
+            end
+        end
+    end
+
+    if not out then
+        for _, c in ipairs(d:GetDescendants()) do
+            if c:IsA("BillboardGui") or c:IsA("SurfaceGui") then
+                local t = guiText(c)
+                if t then out = t break end
+            end
+        end
+    end
+
+    if not out then
+        local h = d:FindFirstChildOfClass("Humanoid")
+        if h then
+            out = clean(h.DisplayName)
+        end
+    end
+
+    if not out then
+        if not GENERIC[d.Name] and #d.Name > 2 then
+            out = clean(d.Name)
+        end
+    end
+
+    if not out then
+        local p = d.Parent
+        if p and p ~= workspace and not GENERIC[p.Name] then
+            out = clean(d.Name .. " · " .. p.Name)
+        end
+    end
+
+    out = out or d.Name
+    S.nameCache[d] = out
+    return out
 end
 
 --==================== POSE ANIM ====================
@@ -294,7 +379,7 @@ local function tabBtn(order, label, id)
             S.newSet = {}
             refreshList()
         elseif id == "dim" then
-            buildDims()
+            pcall(buildDims)
             refreshDims()
         end
         updateUI()
@@ -538,22 +623,35 @@ local firstScan = true
 
 local function collect()
     local out = {}
+    local seen = {}
+
+    local function add(name, obj, tag)
+        local n = name
+        if seen[name] then
+            seen[name] += 1
+            n = name .. " #" .. seen[name]
+        else
+            seen[name] = 1
+        end
+        table.insert(out, {name = n, obj = obj, tag = tag})
+    end
+
     for _, pl in ipairs(Players:GetPlayers()) do
         if pl ~= LP and pl.Character then
             local hrp = pl.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                table.insert(out, {name = pl.Name, obj = hrp, tag = "P"})
-            end
+            if hrp then add(pl.DisplayName ~= "" and pl.DisplayName or pl.Name, hrp, "P") end
         end
     end
+
     for _, d in ipairs(workspace:GetDescendants()) do
         if #out > 600 then break end
         if d:IsA("Model") and d ~= LP.Character and not d:FindFirstAncestorOfClass("Model") then
-            if d.PrimaryPart or d:FindFirstChildOfClass("Humanoid") then
-                table.insert(out, {name = d.Name, obj = d, tag = "E"})
+            if d:FindFirstChildOfClass("Humanoid") or d.PrimaryPart then
+                add(displayName(d), d, "E")
             end
         end
     end
+
     table.sort(out, function(a, b)
         if a.tag ~= b.tag then return a.tag == "P" end
         return a.name:lower() < b.name:lower()
@@ -624,6 +722,7 @@ search:GetPropertyChangedSignal("Text"):Connect(function()
 end)
 
 rescan.MouseButton1Click:Connect(function()
+    S.nameCache = setmetatable({}, {__mode = "k"})
     scan()
     refreshList()
 end)
@@ -679,13 +778,15 @@ mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), Padd
 
 local DIM_NAMES = {
     "Hueco Mundo", "Las Noches", "Wall Eyes", "Forgotten Sanctuary",
-    "Red Mist Arena", "Depths", "The Pit", "Ruined City",
+    "Red Mist", "Depths", "The Pit", "Ruined City",
     "Highest Peak", "Hall of Heroes", "Forgotten Groves", "Abandoned Shrine",
     "Urahara", "Soul Society", "Seireitei", "Karakura",
     "Battlefield", "Skateboard Park", "Guild Building", "Dark Alley",
     "Back Alley", "Laboratory", "Side Park", "Library", "Forest",
     "Altar", "Basketball Court", "Cave", "BBQ3", "Shop", "Park",
 }
+
+local PORTAL_KEYS = {"portal", "teleport", "gate", "pad", "door", "waypoint", "sigil"}
 
 local DIM_SET = {}
 for _, n in ipairs(DIM_NAMES) do
@@ -694,6 +795,16 @@ end
 
 local function norm(s)
     return (s:lower():gsub("%s", ""))
+end
+
+local function pathOf(d)
+    local parts, a, depth = {}, d, 0
+    while a and a ~= workspace and depth < 8 do
+        table.insert(parts, a.Name)
+        a = a.Parent
+        depth += 1
+    end
+    return norm(table.concat(parts, "/"))
 end
 
 local function anchorOf(d)
@@ -716,28 +827,36 @@ local function anchorOf(d)
 end
 
 buildDims = function()
-    local exact, loose = {}, {}
+    local hits, portals = {}, {}
 
     for _, d in ipairs(workspace:GetDescendants()) do
         if d:IsA("BasePart") or d:IsA("Model") or d:IsA("Folder") then
             if not (LP.Character and d:IsDescendantOf(LP.Character)) then
                 local key = norm(d.Name)
-                if key ~= "" then
-                    local pos, vol = anchorOf(d)
-                    if pos then
-                        local hit = DIM_SET[key]
-                        if hit then
-                            if vol > (exact[key] and exact[key].vol or 0) then
-                                exact[key] = {vol = vol, pos = pos, name = hit}
+                local path = pathOf(d)
+
+                if path ~= "" then
+                    for k, display in pairs(DIM_SET) do
+                        if #k > 3 and path:find(k, 1, true) then
+                            local pos, vol = anchorOf(d)
+                            if pos and vol > 20 and vol > (hits[k] and hits[k].vol or 0) then
+                                hits[k] = {vol = vol, pos = pos, name = display}
                             end
-                        elseif vol > 30 then
-                            for k, display in pairs(DIM_SET) do
-                                if #k > 3 and (key:find(k, 1, true) or k:find(key, 1, true)) then
-                                    if vol > (loose[k] and loose[k].vol or 0) then
-                                        loose[k] = {vol = vol, pos = pos, name = display}
-                                    end
-                                end
+                        end
+                    end
+                end
+
+                if key ~= "" and #portals < 40 then
+                    for _, pk in ipairs(PORTAL_KEYS) do
+                        if key:find(pk, 1, true) then
+                            local pos = resolvePos(d)
+                            if pos then
+                                local label = clean(d.Name) or "Portal"
+                                local par = d.Parent and clean(d.Parent.Name)
+                                if par then label ..= " · " .. par end
+                                table.insert(portals, {name = label, pos = pos})
                             end
+                            break
                         end
                     end
                 end
@@ -745,22 +864,21 @@ buildDims = function()
         end
     end
 
-    local merged = {}
-    for k, v in pairs(loose) do merged[k] = v end
-    for k, v in pairs(exact) do merged[k] = v end
-
     local out = {}
     for _, s in ipairs(S.saved) do
-        table.insert(out, {name = s.name, pos = s.pos, saved = true})
+        table.insert(out, {name = s.name, pos = s.pos, kind = "saved"})
+    end
+    for _, p in ipairs(portals) do
+        table.insert(out, {name = p.name, pos = p.pos, kind = "portal"})
     end
     local missing = 0
     for _, n in ipairs(DIM_NAMES) do
-        local f = merged[norm(n)]
+        local f = hits[norm(n)]
         if f then
-            table.insert(out, {name = f.name, pos = f.pos})
+            table.insert(out, {name = f.name, pos = f.pos, kind = "found"})
         else
             missing += 1
-            table.insert(out, {name = n, pos = nil})
+            table.insert(out, {name = n, pos = nil, kind = "none"})
         end
     end
     S.dims = out
@@ -772,29 +890,36 @@ refreshDims = function()
         if c:IsA("TextButton") then c:Destroy() end
     end
     local q = dimSearch.Text:lower()
-    local shown = 0
+    local shown, matched = 0, 0
     local me = root()
     for _, d in ipairs(S.dims) do
+        local found = d.pos ~= nil
+        if found then matched += 1 end
         if q == "" or d.name:lower():find(q, 1, true) then
             shown += 1
-            local found = d.pos ~= nil
-            local txt = (d.saved and "SAVED  " or (found and "  " or "x ")) .. d.name
+            local prefix = d.kind == "saved" and "SAVED  "
+                or (d.kind == "portal" and "PAD  " or (found and "  " or "x "))
+            local txt = prefix .. d.name
             if found and me then
                 txt ..= "   " .. math.floor((d.pos - me.Position).Magnitude) .. "st"
             elseif not found then
                 txt ..= "   —"
             end
+            local col = Color3.fromRGB(205, 200, 215)
+            if not found then col = Color3.fromRGB(110, 105, 125)
+            elseif d.kind == "saved" then col = Color3.fromRGB(255, 170, 205)
+            elseif d.kind == "portal" then col = Color3.fromRGB(150, 220, 255) end
+
             local row = mk("TextButton", {
                 Size = UDim2.new(1, 0, 0, 22),
                 LayoutOrder = shown,
-                BackgroundColor3 = d.saved and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44),
+                BackgroundColor3 = d.kind == "saved" and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44),
                 BorderSizePixel = 0,
                 Font = Enum.Font.Gotham,
                 TextSize = 10,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
-                TextColor3 = not found and Color3.fromRGB(110, 105, 125)
-                    or (d.saved and Color3.fromRGB(255, 170, 205) or Color3.fromRGB(205, 200, 215)),
+                TextColor3 = col,
                 Text = txt,
                 AutoButtonColor = false,
             }, dimList)
@@ -804,7 +929,7 @@ refreshDims = function()
             end
         end
     end
-    dimCount.Text = string.format("%d matched / %d saved", #S.dims - (S.dimMissing or 0), #S.saved)
+    dimCount.Text = string.format("%d tp-able / %d saved / %d missing", matched, #S.saved, S.dimMissing or 0)
 end
 
 dimSearch:GetPropertyChangedSignal("Text"):Connect(function()
@@ -818,7 +943,7 @@ saveBtn.MouseButton1Click:Connect(function()
     if nm == "" then nm = "Saved " .. (#S.saved + 1) end
     table.insert(S.saved, {name = nm, pos = r.Position})
     dimSearch.Text = ""
-    buildDims()
+    pcall(buildDims)
     refreshDims()
 end)
 
