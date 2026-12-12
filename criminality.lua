@@ -1,12 +1,12 @@
 --=====================================================================
---  NICKS-ESPADA  |  SAKURA STAND FLY + TP
+--  NICKS-ESPADA  |  SAKURA STAND FLY + TP + DIM
 --  Client-side. Press F (or tap FLY) to toggle fly.
---  Speed 50-90 is the safe band. Anything past ~150 can get flagged.
 --=====================================================================
 
 local Players  = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS      = game:GetService("UserInputService")
+local Tween    = game:GetService("TweenService")
 
 local LP  = Players.LocalPlayer
 local Cam = workspace.CurrentCamera
@@ -20,11 +20,15 @@ local S = {
     face   = true,
     anim   = false,
     tab    = "fly",
+    dead   = false,
     keys   = {fwd=false, back=false, left=false, right=false, up=false, down=false},
     conns  = {},
     drag   = false,
     sdrag  = false,
     ents   = {},
+    newSet = {},
+    saved  = {},
+    dims   = {},
 }
 
 local function hum()
@@ -159,32 +163,6 @@ local function tpTo(pos)
     end)
 end
 
-local function collect()
-    local out = {}
-    for _, pl in ipairs(Players:GetPlayers()) do
-        if pl ~= LP and pl.Character then
-            local hrp = pl.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                table.insert(out, {name = pl.Name, obj = hrp, tag = "P"})
-            end
-        end
-    end
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if #out > 600 then break end
-        if d:IsA("Model") and d ~= LP.Character and not d:FindFirstAncestorOfClass("Model") then
-            local ok = d.PrimaryPart or d:FindFirstChildOfClass("Humanoid")
-            if ok then
-                table.insert(out, {name = d.Name, obj = d, tag = "E"})
-            end
-        end
-    end
-    table.sort(out, function(a, b)
-        if a.tag ~= b.tag then return a.tag == "P" end
-        return a.name:lower() < b.name:lower()
-    end)
-    S.ents = out
-end
-
 --==================== GUI ====================
 
 local function mk(cls, props, parent)
@@ -202,9 +180,64 @@ local gui = mk("ScreenGui", {
 }, LP:WaitForChild("PlayerGui"))
 S.gui = gui
 
+-- toast layer
+local toasts = mk("Frame", {
+    Size = UDim2.fromOffset(240, 200),
+    Position = UDim2.new(1, -16, 1, -16),
+    AnchorPoint = Vector2.new(1, 1),
+    BackgroundTransparency = 1,
+}, gui)
+mk("UIListLayout", {
+    VerticalAlignment = Enum.VerticalAlignment.Bottom,
+    Padding = UDim.new(0, 6),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, toasts)
+
+local function notify(name)
+    while #toasts:GetChildren() > 4 do
+        for _, c in ipairs(toasts:GetChildren()) do
+            if c:IsA("Frame") then c:Destroy() break end
+        end
+    end
+
+    local t = mk("Frame", {
+        Size = UDim2.fromOffset(240, 32),
+        BackgroundColor3 = Color3.fromRGB(24, 22, 30),
+        BorderSizePixel = 0,
+    }, toasts)
+    mk("UICorner", {CornerRadius = UDim.new(0, 6)}, t)
+    mk("UIStroke", {Color = Color3.fromRGB(255, 123, 176), Thickness = 1}, t)
+    mk("Frame", {
+        Size = UDim2.fromOffset(3, 32),
+        BackgroundColor3 = Color3.fromRGB(255, 123, 176),
+        BorderSizePixel = 0,
+    }, t)
+    local lbl = mk("TextLabel", {
+        Size = UDim2.new(1, -16, 1, 0),
+        Position = UDim2.fromOffset(10, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextColor3 = Color3.fromRGB(235, 230, 245),
+        Text = "NEW: " .. name,
+    }, t)
+
+    task.delay(4.2, function()
+        if t and t.Parent then
+            local tw = Tween:Create(t, TweenInfo.new(0.4), {BackgroundTransparency = 1})
+            local tw2 = Tween:Create(lbl, TweenInfo.new(0.4), {TextTransparency = 1})
+            tw:Play(); tw2:Play()
+            tw.Completed:Wait()
+            t:Destroy()
+        end
+    end)
+end
+
 local main = mk("Frame", {
-    Size = UDim2.fromOffset(230, 352),
-    Position = UDim2.new(0.5, 0, 0.10, 0),
+    Size = UDim2.fromOffset(240, 366),
+    Position = UDim2.new(0.5, 0, 0.08, 0),
     AnchorPoint = Vector2.new(0.5, 0),
     BackgroundColor3 = Color3.fromRGB(20, 19, 26),
     BorderSizePixel = 0,
@@ -229,7 +262,6 @@ mk("TextLabel", {
     Text = "nicks-espada",
 }, bar)
 
--- tabs
 local tabRow = mk("Frame", {
     Size = UDim2.new(1, -12, 0, 24),
     Position = UDim2.fromOffset(6, 32),
@@ -241,14 +273,16 @@ mk("UIListLayout", {
     SortOrder = Enum.SortOrder.LayoutOrder,
 }, tabRow)
 
+local flyTab, tpTab, dimTab
+
 local function tabBtn(order, label, id)
     local b = mk("TextButton", {
-        Size = UDim2.fromOffset(106, 24),
+        Size = UDim2.fromOffset(72, 24),
         LayoutOrder = order,
         BackgroundColor3 = Color3.fromRGB(33, 31, 43),
         BorderSizePixel = 0,
         Font = Enum.Font.GothamBold,
-        TextSize = 11,
+        TextSize = 10,
         TextColor3 = Color3.fromRGB(150, 145, 165),
         Text = label,
         AutoButtonColor = false,
@@ -256,14 +290,21 @@ local function tabBtn(order, label, id)
     mk("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
     b.MouseButton1Click:Connect(function()
         S.tab = id
-        if id == "tp" then collect(); refreshList() end
+        if id == "tp" then
+            S.newSet = {}
+            refreshList()
+        elseif id == "dim" then
+            buildDims()
+            refreshDims()
+        end
         updateUI()
     end)
     return b
 end
 
-local flyTab = tabBtn(1, "FLY", "fly")
-local tpTab  = tabBtn(2, "TP", "tp")
+flyTab = tabBtn(1, "FLY", "fly")
+tpTab  = tabBtn(2, "TP", "tp")
+dimTab = tabBtn(3, "DIM", "dim")
 
 --==================== FLY PAGE ====================
 
@@ -274,8 +315,7 @@ local flyPage = mk("Frame", {
 }, main)
 
 local btn = mk("TextButton", {
-    Size = UDim2.fromOffset(218, 30),
-    Position = UDim2.fromOffset(0, 0),
+    Size = UDim2.fromOffset(228, 30),
     BackgroundColor3 = Color3.fromRGB(40, 37, 50),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
@@ -299,7 +339,7 @@ mk("TextLabel", {
 
 local valLbl = mk("TextLabel", {
     Size = UDim2.fromOffset(90, 14),
-    Position = UDim2.fromOffset(128, 40),
+    Position = UDim2.fromOffset(138, 40),
     BackgroundTransparency = 1,
     Font = Enum.Font.GothamBold,
     TextSize = 10,
@@ -309,7 +349,7 @@ local valLbl = mk("TextLabel", {
 }, flyPage)
 
 local track = mk("Frame", {
-    Size = UDim2.fromOffset(218, 6),
+    Size = UDim2.fromOffset(228, 6),
     Position = UDim2.fromOffset(0, 56),
     BackgroundColor3 = Color3.fromRGB(40, 37, 50),
     BorderSizePixel = 0,
@@ -324,7 +364,7 @@ local fill = mk("Frame", {
 mk("UICorner", {CornerRadius = UDim.new(0, 3)}, fill)
 
 local kb = mk("TextButton", {
-    Size = UDim2.fromOffset(218, 22),
+    Size = UDim2.fromOffset(228, 22),
     Position = UDim2.fromOffset(0, 70),
     BackgroundColor3 = Color3.fromRGB(33, 31, 43),
     BorderSizePixel = 0,
@@ -338,7 +378,7 @@ mk("UICorner", {CornerRadius = UDim.new(0, 6)}, kb)
 
 local function smallToggle(x, label)
     local b = mk("TextButton", {
-        Size = UDim2.fromOffset(106, 22),
+        Size = UDim2.fromOffset(110, 22),
         Position = UDim2.fromOffset(x, 98),
         BackgroundColor3 = Color3.fromRGB(33, 31, 43),
         BorderSizePixel = 0,
@@ -353,7 +393,7 @@ local function smallToggle(x, label)
 end
 
 local faceBtn = smallToggle(0,   "Face cam: ON")
-local animBtn = smallToggle(112, "Pose: OFF")
+local animBtn = smallToggle(118, "Pose: OFF")
 
 local PADX, PADY = 22, 128
 local function padBtn(col, row, label, key)
@@ -369,7 +409,6 @@ local function padBtn(col, row, label, key)
         AutoButtonColor = false,
     }, flyPage)
     mk("UICorner", {CornerRadius = UDim.new(0, 5)}, b)
-
     b.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1
         or i.UserInputType == Enum.UserInputType.Touch then
@@ -377,13 +416,9 @@ local function padBtn(col, row, label, key)
             b.BackgroundColor3 = Color3.fromRGB(255, 123, 176)
         end
     end)
-    local function up()
-        S.keys[key] = false
-        b.BackgroundColor3 = Color3.fromRGB(40, 37, 50)
-    end
+    local function up() S.keys[key] = false; b.BackgroundColor3 = Color3.fromRGB(40, 37, 50) end
     b.InputEnded:Connect(up)
     b.MouseLeave:Connect(up)
-    return b
 end
 
 padBtn(1, 0, "^", "fwd")
@@ -393,7 +428,7 @@ padBtn(1, 2, "v", "back")
 
 local upBtn = mk("TextButton", {
     Size = UDim2.fromOffset(60, 30),
-    Position = UDim2.fromOffset(112, 128),
+    Position = UDim2.fromOffset(118, 128),
     BackgroundColor3 = Color3.fromRGB(40, 37, 50),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
@@ -406,7 +441,7 @@ mk("UICorner", {CornerRadius = UDim.new(0, 5)}, upBtn)
 
 local dnBtn = mk("TextButton", {
     Size = UDim2.fromOffset(60, 30),
-    Position = UDim2.fromOffset(112, 164),
+    Position = UDim2.fromOffset(118, 164),
     BackgroundColor3 = Color3.fromRGB(40, 37, 50),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
@@ -440,24 +475,29 @@ local tpPage = mk("Frame", {
     Visible = false,
 }, main)
 
-local search = mk("TextBox", {
-    Size = UDim2.fromOffset(160, 24),
-    Position = UDim2.fromOffset(0, 0),
-    BackgroundColor3 = Color3.fromRGB(33, 31, 43),
-    BorderSizePixel = 0,
-    Font = Enum.Font.Gotham,
-    TextSize = 11,
-    PlaceholderText = "search...",
-    PlaceholderColor3 = Color3.fromRGB(110, 105, 125),
-    TextColor3 = Color3.fromRGB(220, 215, 230),
-    Text = "",
-    ClearTextOnFocus = false,
-}, tpPage)
-mk("UICorner", {CornerRadius = UDim.new(0, 6)}, search)
+local function makeSearch(parent, x, w)
+    local box = mk("TextBox", {
+        Size = UDim2.fromOffset(w, 24),
+        Position = UDim2.fromOffset(x, 0),
+        BackgroundColor3 = Color3.fromRGB(33, 31, 43),
+        BorderSizePixel = 0,
+        Font = Enum.Font.Gotham,
+        TextSize = 11,
+        PlaceholderText = "search...",
+        PlaceholderColor3 = Color3.fromRGB(110, 105, 125),
+        TextColor3 = Color3.fromRGB(220, 215, 230),
+        Text = "",
+        ClearTextOnFocus = false,
+    }, parent)
+    mk("UICorner", {CornerRadius = UDim.new(0, 6)}, box)
+    return box
+end
 
-local refresh = mk("TextButton", {
-    Size = UDim2.fromOffset(52, 24),
-    Position = UDim2.fromOffset(166, 0),
+local search = makeSearch(tpPage, 0, 148)
+
+local rescan = mk("TextButton", {
+    Size = UDim2.fromOffset(74, 24),
+    Position = UDim2.fromOffset(154, 0),
     BackgroundColor3 = Color3.fromRGB(33, 31, 43),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
@@ -466,21 +506,21 @@ local refresh = mk("TextButton", {
     Text = "RESCAN",
     AutoButtonColor = false,
 }, tpPage)
-mk("UICorner", {CornerRadius = UDim.new(0, 6)}, refresh)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, rescan)
 
 local countLbl = mk("TextLabel", {
-    Size = UDim2.fromOffset(218, 14),
+    Size = UDim2.fromOffset(228, 14),
     Position = UDim2.fromOffset(0, 28),
     BackgroundTransparency = 1,
     Font = Enum.Font.Gotham,
     TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left,
     TextColor3 = Color3.fromRGB(110, 105, 125),
-    Text = "0 entries",
+    Text = "scanning...",
 }, tpPage)
 
 local list = mk("ScrollingFrame", {
-    Size = UDim2.fromOffset(218, 214),
+    Size = UDim2.fromOffset(228, 230),
     Position = UDim2.fromOffset(0, 44),
     BackgroundColor3 = Color3.fromRGB(26, 24, 33),
     BorderSizePixel = 0,
@@ -493,6 +533,57 @@ mk("UICorner", {CornerRadius = UDim.new(0, 6)}, list)
 mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, list)
 mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, list)
 
+local prev = {}
+local firstScan = true
+
+local function collect()
+    local out = {}
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LP and pl.Character then
+            local hrp = pl.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                table.insert(out, {name = pl.Name, obj = hrp, tag = "P"})
+            end
+        end
+    end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if #out > 600 then break end
+        if d:IsA("Model") and d ~= LP.Character and not d:FindFirstAncestorOfClass("Model") then
+            if d.PrimaryPart or d:FindFirstChildOfClass("Humanoid") then
+                table.insert(out, {name = d.Name, obj = d, tag = "E"})
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.tag ~= b.tag then return a.tag == "P" end
+        return a.name:lower() < b.name:lower()
+    end)
+    return out
+end
+
+local function scan()
+    local out = collect()
+    S.ents = out
+
+    local names = {}
+    for _, e in ipairs(out) do names[e.name] = true end
+
+    if not firstScan then
+        local added = 0
+        for n in pairs(names) do
+            if not prev[n] and added < 5 then
+                added += 1
+                S.newSet[n] = os.clock() + 20
+                notify(n)
+            end
+        end
+    end
+    prev = names
+    firstScan = false
+
+    if S.tab == "tp" then refreshList() end
+end
+
 function refreshList()
     for _, c in ipairs(list:GetChildren()) do
         if c:IsA("TextButton") then c:Destroy() end
@@ -503,37 +594,198 @@ function refreshList()
         if shown >= 120 then break end
         if q == "" or e.name:lower():find(q, 1, true) then
             shown += 1
+            local fresh = S.newSet[e.name] and S.newSet[e.name] > os.clock()
             local row = mk("TextButton", {
                 Size = UDim2.new(1, 0, 0, 22),
                 LayoutOrder = shown,
-                BackgroundColor3 = Color3.fromRGB(35, 33, 44),
+                BackgroundColor3 = fresh and Color3.fromRGB(48, 32, 44) or Color3.fromRGB(35, 33, 44),
                 BorderSizePixel = 0,
                 Font = Enum.Font.Gotham,
                 TextSize = 10,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
-                TextColor3 = e.tag == "P" and Color3.fromRGB(140, 200, 255) or Color3.fromRGB(205, 200, 215),
-                Text = "  " .. e.name,
+                TextColor3 = fresh and Color3.fromRGB(255, 150, 195)
+                    or (e.tag == "P" and Color3.fromRGB(140, 200, 255) or Color3.fromRGB(205, 200, 215)),
+                Text = (fresh and "NEW  " or "  ") .. e.name,
                 AutoButtonColor = false,
             }, list)
             mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
-            mk("UIPadding", {PaddingLeft = UDim.new(0, 4)}, row)
             row.MouseButton1Click:Connect(function()
                 local p = resolvePos(e.obj)
                 if p then tpTo(p) end
             end)
         end
     end
-    countLbl.Text = string.format("%d shown / %d found", shown, #S.ents)
+    countLbl.Text = string.format("%d shown / %d found  |  auto 5s", shown, #S.ents)
 end
 
-search:GetPropertyChangedSignal("Text"):Connect(refreshList)
-refresh.MouseButton1Click:Connect(function()
-    collect()
+search:GetPropertyChangedSignal("Text"):Connect(function()
+    if S.tab == "tp" then refreshList() end
+end)
+
+rescan.MouseButton1Click:Connect(function()
+    scan()
     refreshList()
 end)
 
+--==================== DIM PAGE ====================
+
+local dimPage = mk("Frame", {
+    Size = UDim2.new(1, -12, 1, -68),
+    Position = UDim2.fromOffset(6, 62),
+    BackgroundTransparency = 1,
+    Visible = false,
+}, main)
+
+local dimSearch = makeSearch(dimPage, 0, 148)
+
+local saveBtn = mk("TextButton", {
+    Size = UDim2.fromOffset(74, 24),
+    Position = UDim2.fromOffset(154, 0),
+    BackgroundColor3 = Color3.fromRGB(33, 31, 43),
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 10,
+    TextColor3 = Color3.fromRGB(255, 123, 176),
+    Text = "SAVE HERE",
+    AutoButtonColor = false,
+}, dimPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, saveBtn)
+
+local dimCount = mk("TextLabel", {
+    Size = UDim2.fromOffset(228, 14),
+    Position = UDim2.fromOffset(0, 28),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextColor3 = Color3.fromRGB(110, 105, 125),
+    Text = "0 locations",
+}, dimPage)
+
+local dimList = mk("ScrollingFrame", {
+    Size = UDim2.fromOffset(228, 230),
+    Position = UDim2.fromOffset(0, 44),
+    BackgroundColor3 = Color3.fromRGB(26, 24, 33),
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Color3.fromRGB(255, 123, 176),
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, dimPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, dimList)
+mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, dimList)
+mk("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, dimList)
+
+local DIM_NAMES = {
+    "Hueco Mundo", "Las Noches", "Wall Eyes", "Forgotten Sanctuary",
+    "Red Mist Arena", "The Red Mist", "Depths", "The Pit", "Ruined City",
+    "Highest Peak", "Hall of Heroes", "Forgotten Groves", "Abandoned Shrine",
+    "Urahara's Shop", "Soul Society", "Seireitei", "Karakura",
+    "Battlefield", "Skateboard Park", "Guild Building", "Dark Alley",
+    "Back Alley", "Laboratory", "Side Park", "Library", "Forest",
+    "Altar", "Basketball Court", "EAT N4", "Cave", "SFC", "BBQ3",
+    "Mod's Office", "Shop", "Park",
+}
+
+local DIM_SET = {}
+for _, n in ipairs(DIM_NAMES) do
+    DIM_SET[n:lower():gsub("%s", "")] = n
+end
+
+local function norm(s)
+    return s:lower():gsub("%s", "")
+end
+
+local function buildDims()
+    local found = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Model") then
+            if not (LP.Character and d:IsDescendantOf(LP.Character)) then
+                local key = norm(d.Name)
+                if DIM_SET[key] then
+                    local vol, pos = 0, nil
+                    if d:IsA("BasePart") then
+                        vol = d.Size.Magnitude
+                        pos = d.Position
+                    else
+                        local ok, cf, size = pcall(function() return d:GetBoundingBox() end)
+                        if ok and cf then
+                            vol = size.Magnitude
+                            pos = cf.Position
+                        end
+                    end
+                    if pos and vol > (found[key] and found[key].vol or 0) then
+                        found[key] = {vol = vol, pos = pos, name = DIM_SET[key]}
+                    end
+                end
+            end
+        end
+    end
+
+    local out = {}
+    for _, s in ipairs(S.saved) do
+        table.insert(out, {name = s.name, pos = s.pos, saved = true})
+    end
+    for _, n in ipairs(DIM_NAMES) do
+        local f = found[norm(n)]
+        if f then table.insert(out, {name = f.name, pos = f.pos}) end
+    end
+    S.dims = out
+end
+
+function refreshDims()
+    for _, c in ipairs(dimList:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+    local q = dimSearch.Text:lower()
+    local shown = 0
+    local me = root()
+    for _, d in ipairs(S.dims) do
+        if q == "" or d.name:lower():find(q, 1, true) then
+            shown += 1
+            local dist = me and math.floor((d.pos - me.Position).Magnitude) or 0
+            local row = mk("TextButton", {
+                Size = UDim2.new(1, 0, 0, 22),
+                LayoutOrder = shown,
+                BackgroundColor3 = d.saved and Color3.fromRGB(45, 34, 42) or Color3.fromRGB(35, 33, 44),
+                BorderSizePixel = 0,
+                Font = Enum.Font.Gotham,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                TextColor3 = d.saved and Color3.fromRGB(255, 170, 205) or Color3.fromRGB(205, 200, 215),
+                Text = (d.saved and "SAVED  " or "  ") .. d.name .. "   " .. dist .. "st",
+                AutoButtonColor = false,
+            }, dimList)
+            mk("UICorner", {CornerRadius = UDim.new(0, 4)}, row)
+            row.MouseButton1Click:Connect(function() tpTo(d.pos) end)
+        end
+    end
+    dimCount.Text = string.format("%d locations  |  %d saved", #S.dims, #S.saved)
+end
+
+dimSearch:GetPropertyChangedSignal("Text"):Connect(function()
+    if S.tab == "dim" then refreshDims() end
+end)
+
+saveBtn.MouseButton1Click:Connect(function()
+    local r = root()
+    if not r then return end
+    local nm = dimSearch.Text
+    if nm == "" then nm = "Saved " .. (#S.saved + 1) end
+    table.insert(S.saved, {name = nm, pos = r.Position})
+    dimSearch.Text = ""
+    buildDims()
+    refreshDims()
+end)
+
 --==================== UI STATE ====================
+
+local function paintTab(b, active)
+    b.BackgroundColor3 = active and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(33, 31, 43)
+    b.TextColor3 = active and Color3.fromRGB(25, 20, 28) or Color3.fromRGB(150, 145, 165)
+end
 
 updateUI = function()
     if S.on then
@@ -557,11 +809,18 @@ updateUI = function()
 
     flyPage.Visible = S.tab == "fly"
     tpPage.Visible = S.tab == "tp"
+    dimPage.Visible = S.tab == "dim"
 
-    flyTab.BackgroundColor3 = S.tab == "fly" and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(33, 31, 43)
-    flyTab.TextColor3 = S.tab == "fly" and Color3.fromRGB(25, 20, 28) or Color3.fromRGB(150, 145, 165)
-    tpTab.BackgroundColor3 = S.tab == "tp" and Color3.fromRGB(255, 123, 176) or Color3.fromRGB(33, 31, 43)
-    tpTab.TextColor3 = S.tab == "tp" and Color3.fromRGB(25, 20, 28) or Color3.fromRGB(150, 145, 165)
+    paintTab(flyTab, S.tab == "fly")
+    paintTab(tpTab, S.tab == "tp")
+    paintTab(dimTab, S.tab == "dim")
+
+    local n = 0
+    local now = os.clock()
+    for _, exp in pairs(S.newSet) do
+        if exp > now then n += 1 end
+    end
+    tpTab.Text = n > 0 and ("TP (" .. n .. ")") or "TP"
 end
 
 btn.MouseButton1Click:Connect(function() setOn(not S.on) end)
@@ -657,6 +916,32 @@ S.conns.up = UIS.InputEnded:Connect(function(i)
     end
 end)
 
+--==================== LOOPS ====================
+
+task.spawn(function()
+    scan()
+    while not S.dead do
+        task.wait(5)
+        if S.dead then break end
+        pcall(scan)
+    end
+end)
+
+task.spawn(function()
+    while not S.dead do
+        task.wait(1)
+        local now = os.clock()
+        local changed = false
+        for k, exp in pairs(S.newSet) do
+            if exp <= now then
+                S.newSet[k] = nil
+                changed = true
+            end
+        end
+        if changed or S.tab == "tp" then updateUI() end
+    end
+end)
+
 --==================== RESPAWN GUARD ====================
 
 S.conns.char = LP.CharacterAdded:Connect(function()
@@ -668,6 +953,7 @@ end)
 
 _G.__SakuraFly = {
     destroy = function()
+        S.dead = true
         setOn(false)
         stopFall()
         for _, c in pairs(S.conns) do
