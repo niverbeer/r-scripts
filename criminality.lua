@@ -1,4 +1,4 @@
--- Aim + ESP control panel (rebuilt)
+-- Aim + ESP control panel (rebuilt, ESP fixed)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -53,7 +53,7 @@ local settings = {
 	ProjectileSpeed = 700,
 
 	ESPEnabled = false,
-	ESPToggleKey = Enum.KeyCode.F4,
+	ESPToggleKey = Enum.KeyCode.F2,
 	ESPBoxes = true,
 	ESPHealthBars = true,
 	ESPNames = true,
@@ -611,7 +611,8 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 
-	if gameProcessed then
+	-- Deliberately ignore gameProcessed: Criminality sinks its own input.
+	if UserInputService:GetFocusedTextBox() then
 		return
 	end
 
@@ -635,9 +636,12 @@ local bootOk, bootErr = pcall(function()
 		return localPlayer.Team ~= nil and targetPlayer.Team == localPlayer.Team
 	end
 
-	local function createVisual(targetPlayer)
-		if targetPlayer == localPlayer or visuals[targetPlayer] then
-			return
+	-- Built lazily so load order, respawns and streaming can't leave holes.
+	local function ensureVisual(targetPlayer)
+		local visual = visuals[targetPlayer]
+
+		if visual and visual.Holder.Parent then
+			return visual
 		end
 
 		local holder = create("Frame", {
@@ -647,7 +651,12 @@ local bootOk, bootErr = pcall(function()
 			Visible = false,
 		}, espContainer)
 
-		local box = create("Frame", { BackgroundTransparency = 1, Visible = false, ZIndex = 2 }, holder)
+		local box = create("Frame", {
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 2,
+		}, holder)
 
 		local boxStroke = create("UIStroke", {
 			Color = Color3.fromRGB(255, 255, 255),
@@ -686,7 +695,7 @@ local bootOk, bootErr = pcall(function()
 			ZIndex = 3,
 		}, holder)
 
-		visuals[targetPlayer] = {
+		visual = {
 			Holder = holder,
 			Box = box,
 			BoxStroke = boxStroke,
@@ -694,13 +703,10 @@ local bootOk, bootErr = pcall(function()
 			HealthFill = healthFill,
 			NameLabel = nameLabel,
 		}
-	end
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		createVisual(player)
+		visuals[targetPlayer] = visual
+		return visual
 	end
-
-	Players.PlayerAdded:Connect(createVisual)
 
 	Players.PlayerRemoving:Connect(function(player)
 		local visual = visuals[player]
@@ -752,7 +758,14 @@ local bootOk, bootErr = pcall(function()
 			return
 		end
 
-		for targetPlayer, visual in pairs(visuals) do
+		local shown = 0
+
+		for _, targetPlayer in ipairs(Players:GetPlayers()) do
+			if targetPlayer == localPlayer then
+				continue
+			end
+
+			local visual = ensureVisual(targetPlayer)
 			local character = targetPlayer.Character
 			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 			local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -788,6 +801,7 @@ local bootOk, bootErr = pcall(function()
 				continue
 			end
 
+			shown += 1
 			visual.Holder.Visible = true
 
 			visual.Box.Visible = settings.ESPBoxes
@@ -820,6 +834,10 @@ local bootOk, bootErr = pcall(function()
 				Color3.fromRGB(65, 230, 110),
 				healthRatio
 			)
+		end
+
+		if not settings.AimEnabled then
+			activityLabel.Text = string.format("ESP - %d visible", shown)
 		end
 	end
 
@@ -1036,7 +1054,9 @@ local bootOk, bootErr = pcall(function()
 
 		if not settings.AimEnabled then
 			currentTarget = nil
-			activityLabel.Text = settings.ESPEnabled and "ESP ACTIVE" or "READY"
+			if not settings.ESPEnabled then
+				activityLabel.Text = "READY"
+			end
 			return
 		end
 
