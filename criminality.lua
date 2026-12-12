@@ -1,27 +1,121 @@
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
-local settings = {
-	Enabled = false,
-	Boxes = true,
-	HealthBars = true,
-	Names = true,
+local AimPredictor = require(
+	ReplicatedStorage:WaitForChild("AimPredictor")
+)
 
-	ShowTeammates = true,
-	UseTeamColors = true,
-	MaxDistance = 2000, -- Studs; math.huge means unlimited
+local predictor = AimPredictor.new({
+	AimPart = "Head",
+	Mode = "Projectile", -- Use "Hitscan" for instant weapons
+	ProjectileSpeed = 700, -- Match YOUR weapon
+	MaxPredictionTime = 1,
+	UseAcceleration = false,
+	ExtraLeadTime = 0,
+})
 
-	ToggleKey = Enum.KeyCode.F4,
+local state = {
+	Aim = {
+		Enabled = false,
+		Key = Enum.KeyCode.F3,
+		Part = "Head",
+		Prediction = true,
+		HoldRMB = true,
+		WallCheck = true,
+		TeamCheck = true,
+		ShowFOV = true,
+		FOV = 180,
+		Smoothing = 18,
+		MaxDistance = 900,
+	},
+
+	ESP = {
+		Enabled = false,
+		Key = Enum.KeyCode.F4,
+		Boxes = true,
+		HealthBars = true,
+		Names = true,
+		ShowTeammates = true,
+		UseTeamColors = true,
+		MaxDistance = 1500,
+	},
 }
 
-local function create(className, properties, parent)
+----------------------------------------------------------------------
+-- Your game's integration points
+----------------------------------------------------------------------
+
+local GameAdapter = {}
+
+function GameAdapter.CanAssist()
+	local character = localPlayer.Character
+	local humanoid = character
+		and character:FindFirstChildOfClass("Humanoid")
+
+	return humanoid ~= nil and humanoid.Health > 0
+end
+
+function GameAdapter.GetMuzzlePosition()
+	-- Replace this with your equipped weapon's real muzzle position.
+	-- Camera position is only a fallback.
+	local camera = workspace.CurrentCamera
+	return camera and camera.CFrame.Position or nil
+end
+
+function GameAdapter.GetShooterVelocity()
+	local character = localPlayer.Character
+	local root = character
+		and character:FindFirstChild("HumanoidRootPart")
+
+	return root and root.AssemblyLinearVelocity or Vector3.zero
+end
+
+function GameAdapter.ApplyAim(aimPoint, deltaTime)
+	-- Generic camera integration.
+	-- For best recoil compatibility, replace this with your weapon
+	-- controller's pre-recoil aiming function.
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local current = camera.CFrame
+	local goal = CFrame.lookAt(current.Position, aimPoint)
+
+	local alpha = 1 - math.exp(
+		-state.Aim.Smoothing * deltaTime
+	)
+
+	camera.CFrame = current:Lerp(goal, alpha)
+end
+
+----------------------------------------------------------------------
+-- Interface helpers
+----------------------------------------------------------------------
+
+local theme = {
+	Background = Color3.fromRGB(13, 16, 24),
+	Surface = Color3.fromRGB(20, 24, 35),
+	SurfaceHover = Color3.fromRGB(27, 32, 46),
+	Sidebar = Color3.fromRGB(17, 20, 30),
+	Stroke = Color3.fromRGB(44, 52, 72),
+	Text = Color3.fromRGB(237, 241, 250),
+	Muted = Color3.fromRGB(137, 148, 170),
+	Accent = Color3.fromRGB(105, 125, 255),
+	Good = Color3.fromRGB(60, 207, 142),
+	Danger = Color3.fromRGB(240, 91, 108),
+}
+
+local function new(className, properties, parent)
 	local object = Instance.new(className)
 
-	for property, value in pairs(properties) do
+	for property, value in pairs(properties or {}) do
 		object[property] = value
 	end
 
@@ -30,515 +124,196 @@ local function create(className, properties, parent)
 end
 
 local function addCorner(object, radius)
-	create("UICorner", {
+	return new("UICorner", {
 		CornerRadius = UDim.new(0, radius),
 	}, object)
 end
 
-local oldGui = playerGui:FindFirstChild("DeveloperESP")
-if oldGui then
-	oldGui:Destroy()
+local function addStroke(object, color, thickness, transparency)
+	return new("UIStroke", {
+		Color = color or theme.Stroke,
+		Thickness = thickness or 1,
+		Transparency = transparency or 0,
+	}, object)
 end
 
-local screenGui = create("ScreenGui", {
-	Name = "DeveloperESP",
+local function tween(object, duration, properties)
+	local animation = TweenService:Create(
+		object,
+		TweenInfo.new(
+			duration,
+			Enum.EasingStyle.Quad,
+			Enum.EasingDirection.Out
+		),
+		properties
+	)
+
+	animation:Play()
+	return animation
+end
+
+for _, name in ipairs({
+	"AssistControlSuite",
+	"DeveloperESP",
+	"AimAssistPanel",
+}) do
+	local old = playerGui:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+end
+
+local screenGui = new("ScreenGui", {
+	Name = "AssistControlSuite",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
-	DisplayOrder = 50,
+	DisplayOrder = 60,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, playerGui)
 
--- ESP drawings are kept separate from the settings window.
-local worldContainer = create("Frame", {
-	Name = "ESPContainer",
+-- FOV circle
+local fovCircle = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(360, 360),
+	BackgroundTransparency = 1,
+	Visible = false,
+	ZIndex = 1,
+}, screenGui)
+
+new("UICorner", {
+	CornerRadius = UDim.new(1, 0),
+}, fovCircle)
+
+addStroke(fovCircle, theme.Accent, 1, 0.45)
+
+-- ESP container
+local espContainer = new("Frame", {
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	Visible = false,
+	ZIndex = 2,
 }, screenGui)
 
-----------------------------------------------------------------------
--- Settings window
-----------------------------------------------------------------------
-
-local panel = create("Frame", {
-	Name = "Settings",
-	Size = UDim2.fromOffset(270, 252),
-	Position = UDim2.fromOffset(30, 110),
-	BackgroundColor3 = Color3.fromRGB(22, 24, 30),
+-- Main window
+local main = new("Frame", {
+	Size = UDim2.fromOffset(590, 390),
+	Position = UDim2.fromOffset(35, 80),
+	BackgroundColor3 = theme.Background,
 	BorderSizePixel = 0,
 	Active = true,
+	ClipsDescendants = true,
+	ZIndex = 10,
 }, screenGui)
 
-addCorner(panel, 8)
+addCorner(main, 12)
+addStroke(main, theme.Stroke, 1)
 
-create("UIStroke", {
-	Color = Color3.fromRGB(65, 70, 85),
-	Thickness = 1,
-}, panel)
+new("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(
+			0,
+			Color3.fromRGB(19, 23, 35)
+		),
+		ColorSequenceKeypoint.new(
+			1,
+			Color3.fromRGB(11, 14, 22)
+		),
+	}),
+	Rotation = 115,
+}, main)
 
-local titleBar = create("Frame", {
-	Name = "TitleBar",
-	Size = UDim2.new(1, 0, 0, 32),
-	BackgroundColor3 = Color3.fromRGB(32, 35, 44),
+local uiScale = new("UIScale", {
+	Scale = 1,
+}, main)
+
+-- Header
+local header = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 52),
+	BackgroundColor3 = Color3.fromRGB(22, 26, 39),
 	BorderSizePixel = 0,
 	Active = true,
-}, panel)
+}, main)
 
-addCorner(titleBar, 8)
+new("Frame", {
+	Size = UDim2.new(1, 0, 0, 2),
+	Position = UDim2.new(0, 0, 1, -2),
+	BackgroundColor3 = theme.Accent,
+	BorderSizePixel = 0,
+}, header)
 
-create("TextLabel", {
-	Size = UDim2.new(1, -42, 1, 0),
-	Position = UDim2.fromOffset(11, 0),
+local logo = new("Frame", {
+	Position = UDim2.fromOffset(14, 11),
+	Size = UDim2.fromOffset(30, 30),
+	BackgroundColor3 = theme.Accent,
+	BorderSizePixel = 0,
+}, header)
+
+addCorner(logo, 8)
+
+new("TextLabel", {
+	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
-	Text = "ESP CONTROL",
-	TextColor3 = Color3.fromRGB(235, 237, 245),
-	TextSize = 13,
+	Text = "A",
+	TextColor3 = Color3.new(1, 1, 1),
+	TextSize = 17,
+	Font = Enum.Font.GothamBold,
+}, logo)
+
+new("TextLabel", {
+	Position = UDim2.fromOffset(54, 8),
+	Size = UDim2.fromOffset(300, 20),
+	BackgroundTransparency = 1,
+	Text = "ASSIST CONTROL",
+	TextColor3 = theme.Text,
+	TextSize = 14,
+	Font = Enum.Font.GothamBold,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+
+new("TextLabel", {
+	Position = UDim2.fromOffset(54, 28),
+	Size = UDim2.fromOffset(300, 14),
+	BackgroundTransparency = 1,
+	Text = "DEVELOPER CONFIGURATION",
+	TextColor3 = theme.Muted,
+	TextSize = 10,
 	Font = Enum.Font.GothamMedium,
 	TextXAlignment = Enum.TextXAlignment.Left,
-}, titleBar)
+}, header)
 
-local closeButton = create("TextButton", {
-	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -4, 0, 4),
-	Size = UDim2.fromOffset(24, 24),
-	BackgroundColor3 = Color3.fromRGB(48, 51, 62),
-	Text = "X",
-	TextColor3 = Color3.fromRGB(240, 240, 245),
-	TextSize = 12,
-	Font = Enum.Font.GothamBold,
+local closeButton = new("TextButton", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -12, 0.5, 0),
+	Size = UDim2.fromOffset(30, 30),
+	BackgroundColor3 = theme.Surface,
+	Text = "×",
+	TextColor3 = theme.Muted,
+	TextSize = 21,
+	Font = Enum.Font.GothamMedium,
 	BorderSizePixel = 0,
-}, titleBar)
+	AutoButtonColor = false,
+}, header)
 
-addCorner(closeButton, 5)
+addCorner(closeButton, 7)
 
-local function makeButton(yOffset, height)
-	local button = create("TextButton", {
-		Position = UDim2.fromOffset(10, yOffset),
-		Size = UDim2.fromOffset(250, height),
-		BackgroundColor3 = Color3.fromRGB(48, 51, 62),
-		TextColor3 = Color3.fromRGB(240, 240, 245),
-		TextSize = 13,
-		Font = Enum.Font.GothamMedium,
-		BorderSizePixel = 0,
-	}, panel)
-
-	addCorner(button, 5)
-	return button
-end
-
-local masterButton = makeButton(42, 30)
-local boxesButton = makeButton(80, 28)
-local healthButton = makeButton(114, 28)
-local namesButton = makeButton(148, 28)
-local keybindButton = makeButton(186, 30)
-
-local statusLabel = create("TextLabel", {
-	Position = UDim2.fromOffset(10, 224),
-	Size = UDim2.fromOffset(250, 20),
-	BackgroundTransparency = 1,
-	TextColor3 = Color3.fromRGB(165, 170, 185),
-	TextSize = 12,
-	Font = Enum.Font.Gotham,
-	Text = "ESP disabled",
-}, panel)
-
-local awaitingKeybind = false
-
-local function styleOption(button, label, enabled)
-	button.Text = label .. (enabled and ": ON" or ": OFF")
-	button.BackgroundColor3 = enabled
-		and Color3.fromRGB(40, 125, 80)
-		or Color3.fromRGB(48, 51, 62)
-end
-
-local function refreshPanel()
-	styleOption(masterButton, "ESP", settings.Enabled)
-	styleOption(boxesButton, "Boxes", settings.Boxes)
-	styleOption(healthButton, "Health bars", settings.HealthBars)
-	styleOption(namesButton, "Names", settings.Names)
-
-	if awaitingKeybind then
-		keybindButton.Text = "Press a key... (Esc cancels)"
-		statusLabel.Text = "Waiting for a keybind"
-	else
-		keybindButton.Text = "Toggle key: " .. settings.ToggleKey.Name
-		statusLabel.Text = settings.Enabled
-			and "ESP enabled"
-			or "ESP disabled"
-	end
-end
-
-masterButton.Activated:Connect(function()
-	settings.Enabled = not settings.Enabled
-	refreshPanel()
+closeButton.MouseEnter:Connect(function()
+	tween(closeButton, 0.12, {
+		BackgroundColor3 = theme.Danger,
+		TextColor3 = Color3.new(1, 1, 1),
+	})
 end)
 
-boxesButton.Activated:Connect(function()
-	settings.Boxes = not settings.Boxes
-	refreshPanel()
+closeButton.MouseLeave:Connect(function()
+	tween(closeButton, 0.12, {
+		BackgroundColor3 = theme.Surface,
+		TextColor3 = theme.Muted,
+	})
 end)
 
-healthButton.Activated:Connect(function()
-	settings.HealthBars = not settings.HealthBars
-	refreshPanel()
-end)
-
-namesButton.Activated:Connect(function()
-	settings.Names = not settings.Names
-	refreshPanel()
-end)
-
-keybindButton.Activated:Connect(function()
-	awaitingKeybind = true
-	refreshPanel()
-end)
-
--- X hides only the panel. It does not disable ESP.
-closeButton.Activated:Connect(function()
-	panel.Visible = false
-end)
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if awaitingKeybind then
-		if input.UserInputType ~= Enum.UserInputType.Keyboard then
-			return
-		end
-
-		if input.KeyCode == Enum.KeyCode.Escape then
-			awaitingKeybind = false
-			refreshPanel()
-			return
-		end
-
-		-- Insert remains reserved for opening/closing the panel.
-		if input.KeyCode == Enum.KeyCode.Insert then
-			keybindButton.Text = "Insert is reserved"
-			return
-		end
-
-		if input.KeyCode ~= Enum.KeyCode.Unknown then
-			settings.ToggleKey = input.KeyCode
-			awaitingKeybind = false
-			refreshPanel()
-		end
-
-		return
-	end
-
-	-- Do not toggle while typing in chat or another text field.
-	if gameProcessed then
-		return
-	end
-
-	if input.KeyCode == Enum.KeyCode.Insert then
-		panel.Visible = not panel.Visible
-	elseif input.KeyCode == settings.ToggleKey then
-		settings.Enabled = not settings.Enabled
-		refreshPanel()
-	end
-end)
-
-----------------------------------------------------------------------
--- Title-bar dragging
-----------------------------------------------------------------------
-
-local dragging = false
-local dragStart = Vector3.zero
-local startingPosition = panel.Position
-
-titleBar.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		dragging = true
-		dragStart = input.Position
-		startingPosition = panel.Position
-	end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-	if not dragging then
-		return
-	end
-
-	if input.UserInputType ~= Enum.UserInputType.MouseMovement then
-		return
-	end
-
-	local delta = input.Position - dragStart
-
-	panel.Position = UDim2.new(
-		startingPosition.X.Scale,
-		startingPosition.X.Offset + delta.X,
-		startingPosition.Y.Scale,
-		startingPosition.Y.Offset + delta.Y
-	)
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		dragging = false
-	end
-end)
-
-----------------------------------------------------------------------
--- ESP visual construction
-----------------------------------------------------------------------
-
-local visuals = {}
-
-local function createVisual(targetPlayer)
-	if targetPlayer == localPlayer or visuals[targetPlayer] then
-		return
-	end
-
-	local holder = create("Frame", {
-		Name = targetPlayer.Name,
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Visible = false,
-	}, worldContainer)
-
-	local box = create("Frame", {
-		BackgroundTransparency = 1,
-		Visible = false,
-		ZIndex = 2,
-	}, holder)
-
-	local boxStroke = create("UIStroke", {
-		Color = Color3.fromRGB(255, 255, 255),
-		Thickness = 1.5,
-		Transparency = 0,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, box)
-
-	local healthBackground = create("Frame", {
-		BackgroundColor3 = Color3.fromRGB(15, 15, 18),
-		BorderSizePixel = 0,
-		Visible = false,
-		ZIndex = 2,
-	}, holder)
-
-	create("UIStroke", {
-		Color = Color3.fromRGB(0, 0, 0),
-		Thickness = 1,
-	}, healthBackground)
-
-	local healthFill = create("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.fromRGB(65, 230, 110),
-		BorderSizePixel = 0,
-		ZIndex = 3,
-	}, healthBackground)
-
-	local nameLabel = create("TextLabel", {
-		AnchorPoint = Vector2.new(0.5, 1),
-		Size = UDim2.fromOffset(300, 18),
-		BackgroundTransparency = 1,
-		TextColor3 = Color3.fromRGB(255, 255, 255),
-		TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
-		TextStrokeTransparency = 0.35,
-		TextSize = 14,
-		Font = Enum.Font.GothamMedium,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Visible = false,
-		ZIndex = 3,
-	}, holder)
-
-	visuals[targetPlayer] = {
-		Holder = holder,
-		Box = box,
-		BoxStroke = boxStroke,
-		HealthBackground = healthBackground,
-		HealthFill = healthFill,
-		NameLabel = nameLabel,
-	}
-end
-
-for _, targetPlayer in ipairs(Players:GetPlayers()) do
-	createVisual(targetPlayer)
-end
-
-Players.PlayerAdded:Connect(createVisual)
-
-Players.PlayerRemoving:Connect(function(targetPlayer)
-	local visual = visuals[targetPlayer]
-
-	if visual then
-		visual.Holder:Destroy()
-		visuals[targetPlayer] = nil
-	end
-end)
-
-----------------------------------------------------------------------
--- Projection and rendering
-----------------------------------------------------------------------
-
-local function getScreenBounds(character, camera)
-	local boundingCFrame, boundingSize = character:GetBoundingBox()
-	local halfSize = boundingSize * 0.5
-
-	local left = math.huge
-	local top = math.huge
-	local right = -math.huge
-	local bottom = -math.huge
-
-	-- Project all eight corners of the character's bounding box.
-	for x = -1, 1, 2 do
-		for y = -1, 1, 2 do
-			for z = -1, 1, 2 do
-				local localPoint = Vector3.new(
-					halfSize.X * x,
-					halfSize.Y * y,
-					halfSize.Z * z
-				)
-
-				local worldPoint =
-					boundingCFrame:PointToWorldSpace(localPoint)
-
-				local screenPoint =
-					camera:WorldToViewportPoint(worldPoint)
-
-				if screenPoint.Z <= 0 then
-					return nil
-				end
-
-				left = math.min(left, screenPoint.X)
-				top = math.min(top, screenPoint.Y)
-				right = math.max(right, screenPoint.X)
-				bottom = math.max(bottom, screenPoint.Y)
-			end
-		end
-	end
-
-	return left, top, right, bottom
-end
-
-local function isTeammate(targetPlayer)
-	return targetPlayer.Team ~= nil
-		and targetPlayer.Team == localPlayer.Team
-end
-
-local function hideVisual(visual)
-	visual.Holder.Visible = false
-end
-
-local function updateESP()
-	worldContainer.Visible = settings.Enabled
-
-	if not settings.Enabled then
-		return
-	end
-
-	local camera = workspace.CurrentCamera
-	if not camera then
-		for _, visual in pairs(visuals) do
-			hideVisual(visual)
-		end
-		return
-	end
-
-	for targetPlayer, visual in pairs(visuals) do
-		local character = targetPlayer.Character
-		local humanoid = character
-			and character:FindFirstChildOfClass("Humanoid")
-		local rootPart = character
-			and character:FindFirstChild("HumanoidRootPart")
-
-		if not character
-			or not humanoid
-			or not rootPart
-			or humanoid.Health <= 0
-			or (
-				not settings.ShowTeammates
-				and isTeammate(targetPlayer)
-			)
-		then
-			hideVisual(visual)
-			continue
-		end
-
-		local distance = (
-			rootPart.Position - camera.CFrame.Position
-		).Magnitude
-
-		if distance > settings.MaxDistance then
-			hideVisual(visual)
-			continue
-		end
-
-		local rootScreenPoint, onScreen =
-			camera:WorldToViewportPoint(rootPart.Position)
-
-		if not onScreen or rootScreenPoint.Z <= 0 then
-			hideVisual(visual)
-			continue
-		end
-
-		local left, top, right, bottom =
-			getScreenBounds(character, camera)
-
-		if not left then
-			hideVisual(visual)
-			continue
-		end
-
-		local width = right - left
-		local height = bottom - top
-
-		if width < 2 or height < 2 then
-			hideVisual(visual)
-			continue
-		end
-
-		visual.Holder.Visible = true
-
-		-- Rectangular box
-		visual.Box.Visible = settings.Boxes
-		visual.Box.Position = UDim2.fromOffset(left, top)
-		visual.Box.Size = UDim2.fromOffset(width, height)
-
-		visual.BoxStroke.Color = settings.UseTeamColors
-			and targetPlayer.TeamColor.Color
-			or Color3.fromRGB(255, 255, 255)
-
-		-- Name and distance above the box
-		visual.NameLabel.Visible = settings.Names
-		visual.NameLabel.Position = UDim2.fromOffset(
-			(left + right) * 0.5,
-			top - 3
-		)
-
-		visual.NameLabel.Text = string.format(
-			"%s  [%d]",
-			targetPlayer.DisplayName,
-			math.floor(distance + 0.5)
-		)
-
-		-- Vertical health bar on the left side
-		visual.HealthBackground.Visible = settings.HealthBars
-		visual.HealthBackground.Position =
-			UDim2.fromOffset(left - 8, top)
-		visual.HealthBackground.Size =
-			UDim2.fromOffset(5, height)
-
-		local maximumHealth = math.max(humanoid.MaxHealth, 1)
-		local healthRatio = math.clamp(
-			humanoid.Health / maximumHealth,
-			0,
-			1
-		)
-
-		visual.HealthFill.Size =
-			UDim2.new(1, 0, healthRatio, 0)
-
-		visual.HealthFill.BackgroundColor3 =
-			Color3.fromRGB(235, 65, 65):Lerp(
-				Color3.fromRGB(65, 230, 110),
-				healthRatio
-			)
-	end
-end
-
-RunService.RenderStepped:Connect(updateESP)
-refreshPanel()
+-- Sidebar and content
+local sidebar = new("Frame", {
+	Position = UDim2.fromOffset(10, 62),
+	Size = UDim2.fromOffset(112, 286),
+	BackgroundColor3 = theme.Sidebar,
+	BorderSizePixel = 0,
