@@ -1,320 +1,544 @@
-local genv = (getgenv and getgenv()) or _G
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
-local EXCLUDE = Enum.RaycastFilterType.Exclude or Enum.RaycastFilterType.Blacklist
-local moveMouse = mousemoverel
-	or (syn and syn.mouse_move)
-	or (fluxus and fluxus.mousemoverel)
-
-if genv.CrimAim then
-	pcall(function()
-		genv.CrimAim.conn:Disconnect()
-		genv.CrimAim.gui:Destroy()
-	end)
-	genv.CrimAim = nil
-end
-
-local AimPredictor = {}
-AimPredictor.__index = AimPredictor
-
-function AimPredictor.new(config)
-	config = config or {}
-	local self = setmetatable({}, AimPredictor)
-	self.AimPart = config.AimPart or "Head"
-	self.ProjectileSpeed = config.ProjectileSpeed or 700
-	self.Gravity = config.Gravity or 40
-	return self
-end
-
-function AimPredictor:Solve(targetCharacter, muzzlePosition, shooterVelocity)
-	local part = targetCharacter:FindFirstChild(self.AimPart)
-		or targetCharacter:FindFirstChild("HumanoidRootPart")
-	if not part then return nil end
-
-	local speed = self.ProjectileSpeed
-	local relPos = part.Position - muzzlePosition
-	local relVel = part.AssemblyLinearVelocity or Vector3.zero
-	if shooterVelocity then relVel = relVel - shooterVelocity end
-
-	local a = relVel:Dot(relVel) - speed * speed
-	local b = 2 * relPos:Dot(relVel)
-	local c = relPos:Dot(relPos)
-
-	local t
-	if math.abs(a) < 1e-3 then
-		if math.abs(b) < 1e-3 then
-			return { Position = part.Position, PredictionTime = 0, Reachable = false }
-		end
-		t = -c / b
-	else
-		local disc = b * b - 4 * a * c
-		if disc < 0 then
-			return { Position = part.Position, PredictionTime = 0, Reachable = false }
-		end
-		local sq = math.sqrt(disc)
-		local t1, t2 = (-b - sq) / (2 * a), (-b + sq) / (2 * a)
-		t = math.min(t1, t2)
-		if t <= 0 then t = math.max(t1, t2) end
-	end
-
-	if not t or t ~= t or t <= 0 or t > 4 then
-		return { Position = part.Position, PredictionTime = 0, Reachable = false }
-	end
-
-	local aim = part.Position + relVel * t
-	if self.Gravity > 0 then
-		aim = aim + Vector3.new(0, 0.5 * self.Gravity * t * t, 0)
-	end
-
-	return { Position = aim, PredictionTime = t, Reachable = true }
-end
-
 local settings = {
-	Enabled = false, AimPart = "Head", Fov = 200, Smoothness = 8,
-	ProjectileSpeed = 700, Gravity = 40, TeamCheck = true, WallCheck = true,
+	Enabled = false,
+	Boxes = true,
+	HealthBars = true,
+	Names = true,
+
+	ShowTeammates = true,
+	UseTeamColors = true,
+	MaxDistance = 2000, -- Studs; math.huge means unlimited
+
+	ToggleKey = Enum.KeyCode.F4,
 }
-local fovSteps = { 80, 140, 200, 300, 450 }
-local speedSteps = { 300, 500, 700, 900, 1200 }
 
-local predictor = AimPredictor.new({
-	AimPart = settings.AimPart,
-	ProjectileSpeed = settings.ProjectileSpeed,
-	Gravity = settings.Gravity,
-})
+local function create(className, properties, parent)
+	local object = Instance.new(className)
 
-local old = playerGui:FindFirstChild("AimAssistPanel")
-if old then old:Destroy() end
+	for property, value in pairs(properties) do
+		object[property] = value
+	end
 
-local function create(class, props, parent)
-	local o = Instance.new(class)
-	for k, v in pairs(props) do o[k] = v end
-	o.Parent = parent
-	return o
+	object.Parent = parent
+	return object
 end
 
-local function corner(o, r)
-	create("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+local function addCorner(object, radius)
+	create("UICorner", {
+		CornerRadius = UDim.new(0, radius),
+	}, object)
+end
+
+local oldGui = playerGui:FindFirstChild("DeveloperESP")
+if oldGui then
+	oldGui:Destroy()
 end
 
 local screenGui = create("ScreenGui", {
-	Name = "AimAssistPanel", ResetOnSpawn = false,
-	DisplayOrder = 999, IgnoreGuiInset = true,
+	Name = "DeveloperESP",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 50,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, playerGui)
 
-local main = create("Frame", {
-	Size = UDim2.fromOffset(230, 212),
-	Position = UDim2.fromOffset(30, 120),
-	BackgroundColor3 = Color3.fromRGB(22, 24, 30),
-	BorderSizePixel = 0, Active = true,
+-- ESP drawings are kept separate from the settings window.
+local worldContainer = create("Frame", {
+	Name = "ESPContainer",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Visible = false,
 }, screenGui)
-corner(main, 8)
-create("UIStroke", { Color = Color3.fromRGB(65, 70, 85), Thickness = 1 }, main)
+
+----------------------------------------------------------------------
+-- Settings window
+----------------------------------------------------------------------
+
+local panel = create("Frame", {
+	Name = "Settings",
+	Size = UDim2.fromOffset(270, 252),
+	Position = UDim2.fromOffset(30, 110),
+	BackgroundColor3 = Color3.fromRGB(22, 24, 30),
+	BorderSizePixel = 0,
+	Active = true,
+}, screenGui)
+
+addCorner(panel, 8)
+
+create("UIStroke", {
+	Color = Color3.fromRGB(65, 70, 85),
+	Thickness = 1,
+}, panel)
 
 local titleBar = create("Frame", {
-	Size = UDim2.new(1, 0, 0, 30),
+	Name = "TitleBar",
+	Size = UDim2.new(1, 0, 0, 32),
 	BackgroundColor3 = Color3.fromRGB(32, 35, 44),
-	BorderSizePixel = 0, Active = true,
-}, main)
-corner(titleBar, 8)
+	BorderSizePixel = 0,
+	Active = true,
+}, panel)
+
+addCorner(titleBar, 8)
 
 create("TextLabel", {
-	Size = UDim2.new(1, -38, 1, 0), Position = UDim2.fromOffset(10, 0),
-	BackgroundTransparency = 1, Text = "AIM CONTROL",
-	TextColor3 = Color3.fromRGB(235, 237, 245), TextSize = 13,
-	TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamMedium,
+	Size = UDim2.new(1, -42, 1, 0),
+	Position = UDim2.fromOffset(11, 0),
+	BackgroundTransparency = 1,
+	Text = "ESP CONTROL",
+	TextColor3 = Color3.fromRGB(235, 237, 245),
+	TextSize = 13,
+	Font = Enum.Font.GothamMedium,
+	TextXAlignment = Enum.TextXAlignment.Left,
 }, titleBar)
 
 local closeButton = create("TextButton", {
-	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 3),
-	Size = UDim2.fromOffset(24, 24), BackgroundColor3 = Color3.fromRGB(48, 51, 62),
-	Text = "X", TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 12,
-	Font = Enum.Font.GothamBold, BorderSizePixel = 0,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -4, 0, 4),
+	Size = UDim2.fromOffset(24, 24),
+	BackgroundColor3 = Color3.fromRGB(48, 51, 62),
+	Text = "X",
+	TextColor3 = Color3.fromRGB(240, 240, 245),
+	TextSize = 12,
+	Font = Enum.Font.GothamBold,
+	BorderSizePixel = 0,
 }, titleBar)
-corner(closeButton, 5)
 
-local function makeButton(y, text)
-	local b = create("TextButton", {
-		Position = UDim2.fromOffset(10, y), Size = UDim2.fromOffset(210, 28),
-		BackgroundColor3 = Color3.fromRGB(48, 51, 62), Text = text,
-		TextColor3 = Color3.fromRGB(240, 240, 245), TextSize = 13,
-		Font = Enum.Font.GothamMedium, BorderSizePixel = 0,
-	}, main)
-	corner(b, 5)
-	return b
+addCorner(closeButton, 5)
+
+local function makeButton(yOffset, height)
+	local button = create("TextButton", {
+		Position = UDim2.fromOffset(10, yOffset),
+		Size = UDim2.fromOffset(250, height),
+		BackgroundColor3 = Color3.fromRGB(48, 51, 62),
+		TextColor3 = Color3.fromRGB(240, 240, 245),
+		TextSize = 13,
+		Font = Enum.Font.GothamMedium,
+		BorderSizePixel = 0,
+	}, panel)
+
+	addCorner(button, 5)
+	return button
 end
 
-local toggleButton = makeButton(40, "Assist: OFF")
-local partButton = makeButton(74, "Target: Head")
-local fovButton = makeButton(108, "FOV: 200")
-local speedButton = makeButton(142, "Speed: 700")
+local masterButton = makeButton(42, 30)
+local boxesButton = makeButton(80, 28)
+local healthButton = makeButton(114, 28)
+local namesButton = makeButton(148, 28)
+local keybindButton = makeButton(186, 30)
 
 local statusLabel = create("TextLabel", {
-	Position = UDim2.fromOffset(10, 176), Size = UDim2.fromOffset(210, 28),
-	BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(165, 170, 185),
-	TextSize = 12, Font = Enum.Font.Gotham, TextTruncate = Enum.TextTruncate.AtEnd,
-}, main)
+	Position = UDim2.fromOffset(10, 224),
+	Size = UDim2.fromOffset(250, 20),
+	BackgroundTransparency = 1,
+	TextColor3 = Color3.fromRGB(165, 170, 185),
+	TextSize = 12,
+	Font = Enum.Font.Gotham,
+	Text = "ESP disabled",
+}, panel)
+
+local awaitingKeybind = false
+
+local function styleOption(button, label, enabled)
+	button.Text = label .. (enabled and ": ON" or ": OFF")
+	button.BackgroundColor3 = enabled
+		and Color3.fromRGB(40, 125, 80)
+		or Color3.fromRGB(48, 51, 62)
+end
 
 local function refreshPanel()
-	toggleButton.Text = settings.Enabled and "Assist: ON" or "Assist: OFF"
-	toggleButton.BackgroundColor3 = settings.Enabled
-		and Color3.fromRGB(40, 125, 80) or Color3.fromRGB(48, 51, 62)
-	partButton.Text = "Target: " .. settings.AimPart
-	fovButton.Text = "FOV: " .. settings.Fov
-	speedButton.Text = "Speed: " .. settings.ProjectileSpeed
-	statusLabel.Text = settings.Enabled and "Ready" or "Disabled"
-end
+	styleOption(masterButton, "ESP", settings.Enabled)
+	styleOption(boxesButton, "Boxes", settings.Boxes)
+	styleOption(healthButton, "Health bars", settings.HealthBars)
+	styleOption(namesButton, "Names", settings.Names)
 
-local function cycle(list, cur)
-	for i, v in ipairs(list) do
-		if v == cur then return list[i % #list + 1] end
+	if awaitingKeybind then
+		keybindButton.Text = "Press a key... (Esc cancels)"
+		statusLabel.Text = "Waiting for a keybind"
+	else
+		keybindButton.Text = "Toggle key: " .. settings.ToggleKey.Name
+		statusLabel.Text = settings.Enabled
+			and "ESP enabled"
+			or "ESP disabled"
 	end
-	return list[1]
 end
 
-toggleButton.Activated:Connect(function()
+masterButton.Activated:Connect(function()
 	settings.Enabled = not settings.Enabled
 	refreshPanel()
 end)
-partButton.Activated:Connect(function()
-	settings.AimPart = settings.AimPart == "Head" and "Torso" or "Head"
-	predictor.AimPart = settings.AimPart
+
+boxesButton.Activated:Connect(function()
+	settings.Boxes = not settings.Boxes
 	refreshPanel()
-end)
-fovButton.Activated:Connect(function()
-	settings.Fov = cycle(fovSteps, settings.Fov)
-	refreshPanel()
-end)
-speedButton.Activated:Connect(function()
-	settings.ProjectileSpeed = cycle(speedSteps, settings.ProjectileSpeed)
-	predictor.ProjectileSpeed = settings.ProjectileSpeed
-	refreshPanel()
-end)
-closeButton.Activated:Connect(function()
-	main.Visible = false
 end)
 
-UserInputService.InputBegan:Connect(function(input, processed)
-	if processed then return end
+healthButton.Activated:Connect(function()
+	settings.HealthBars = not settings.HealthBars
+	refreshPanel()
+end)
+
+namesButton.Activated:Connect(function()
+	settings.Names = not settings.Names
+	refreshPanel()
+end)
+
+keybindButton.Activated:Connect(function()
+	awaitingKeybind = true
+	refreshPanel()
+end)
+
+-- X hides only the panel. It does not disable ESP.
+closeButton.Activated:Connect(function()
+	panel.Visible = false
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if awaitingKeybind then
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+
+		if input.KeyCode == Enum.KeyCode.Escape then
+			awaitingKeybind = false
+			refreshPanel()
+			return
+		end
+
+		-- Insert remains reserved for opening/closing the panel.
+		if input.KeyCode == Enum.KeyCode.Insert then
+			keybindButton.Text = "Insert is reserved"
+			return
+		end
+
+		if input.KeyCode ~= Enum.KeyCode.Unknown then
+			settings.ToggleKey = input.KeyCode
+			awaitingKeybind = false
+			refreshPanel()
+		end
+
+		return
+	end
+
+	-- Do not toggle while typing in chat or another text field.
+	if gameProcessed then
+		return
+	end
+
 	if input.KeyCode == Enum.KeyCode.Insert then
-		main.Visible = not main.Visible
-	elseif input.KeyCode == Enum.KeyCode.RightShift then
+		panel.Visible = not panel.Visible
+	elseif input.KeyCode == settings.ToggleKey then
 		settings.Enabled = not settings.Enabled
 		refreshPanel()
 	end
 end)
 
-local dragging, dragStart, startPos = false, Vector3.zero, main.Position
+----------------------------------------------------------------------
+-- Title-bar dragging
+----------------------------------------------------------------------
+
+local dragging = false
+local dragStart = Vector3.zero
+local startingPosition = panel.Position
 
 titleBar.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		dragging = true
 		dragStart = input.Position
-		startPos = main.Position
+		startingPosition = panel.Position
 	end
 end)
 
 UserInputService.InputChanged:Connect(function(input)
-	if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-	local d = input.Position - dragStart
-	main.Position = UDim2.new(
-		startPos.X.Scale, startPos.X.Offset + d.X,
-		startPos.Y.Scale, startPos.Y.Offset + d.Y
+	if not dragging then
+		return
+	end
+
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement then
+		return
+	end
+
+	local delta = input.Position - dragStart
+
+	panel.Position = UDim2.new(
+		startingPosition.X.Scale,
+		startingPosition.X.Offset + delta.X,
+		startingPosition.Y.Scale,
+		startingPosition.Y.Offset + delta.Y
 	)
 end)
 
 UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = false
+	end
 end)
 
-local function screenCenter()
-	local v = workspace.CurrentCamera.ViewportSize
-	return Vector2.new(v.X / 2, v.Y / 2)
-end
+----------------------------------------------------------------------
+-- ESP visual construction
+----------------------------------------------------------------------
 
-local function passesFilters(plr, char, part)
-	if settings.TeamCheck and plr.Team and plr.Team == localPlayer.Team then
-		return false
-	end
-	if settings.WallCheck then
-		local params = RaycastParams.new()
-		params.FilterType = EXCLUDE
-		params.FilterDescendantsInstances = { localPlayer.Character, char }
-		local origin = workspace.CurrentCamera.CFrame.Position
-		if workspace:Raycast(origin, part.Position - origin, params) then
-			return false
-		end
-	end
-	return true
-end
+local visuals = {}
 
-local function getTarget()
-	local camera = workspace.CurrentCamera
-	if not camera then return nil end
-	local center = screenCenter()
-	local best, bestDist = nil, settings.Fov
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= localPlayer then
-			local char = plr.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if char and hum and hum.Health > 0 then
-				local part = char:FindFirstChild(settings.AimPart)
-					or char:FindFirstChild("HumanoidRootPart")
-				if part then
-					local screen, onScreen = camera:WorldToViewportPoint(part.Position)
-					if onScreen then
-						local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-						if dist < bestDist and passesFilters(plr, char, part) then
-							best, bestDist = plr, dist
-						end
-					end
-				end
-			end
-		end
-	end
-	return best
-end
-
-local conn = RunService.RenderStepped:Connect(function(dt)
-	if not settings.Enabled then return end
-	local camera = workspace.CurrentCamera
-	local lChar = localPlayer.Character
-	local root = lChar and lChar:FindFirstChild("HumanoidRootPart")
-	if not camera or not root then return end
-
-	local target = getTarget()
-	if not target then
-		statusLabel.Text = "No target"
+local function createVisual(targetPlayer)
+	if targetPlayer == localPlayer or visuals[targetPlayer] then
 		return
 	end
 
-	local tChar = target.Character
-	local part = tChar and (tChar:FindFirstChild(settings.AimPart)
-		or tChar:FindFirstChild("HumanoidRootPart"))
-	if not part then return end
+	local holder = create("Frame", {
+		Name = targetPlayer.Name,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Visible = false,
+	}, worldContainer)
 
-	local solution = predictor:Solve(tChar, camera.CFrame.Position, root.AssemblyLinearVelocity)
-	if not solution then return end
+	local box = create("Frame", {
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, holder)
 
-	if not solution.Reachable then
-		statusLabel.Text = "No intercept solution"
-	else
-		statusLabel.Text = string.format("%s | %.0f ms", target.Name, solution.PredictionTime * 1000)
+	local boxStroke = create("UIStroke", {
+		Color = Color3.fromRGB(255, 255, 255),
+		Thickness = 1.5,
+		Transparency = 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, box)
+
+	local healthBackground = create("Frame", {
+		BackgroundColor3 = Color3.fromRGB(15, 15, 18),
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 2,
+	}, holder)
+
+	create("UIStroke", {
+		Color = Color3.fromRGB(0, 0, 0),
+		Thickness = 1,
+	}, healthBackground)
+
+	local healthFill = create("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(65, 230, 110),
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, healthBackground)
+
+	local nameLabel = create("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Size = UDim2.fromOffset(300, 18),
+		BackgroundTransparency = 1,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextStrokeTransparency = 0.35,
+		TextSize = 14,
+		Font = Enum.Font.GothamMedium,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Visible = false,
+		ZIndex = 3,
+	}, holder)
+
+	visuals[targetPlayer] = {
+		Holder = holder,
+		Box = box,
+		BoxStroke = boxStroke,
+		HealthBackground = healthBackground,
+		HealthFill = healthFill,
+		NameLabel = nameLabel,
+	}
+end
+
+for _, targetPlayer in ipairs(Players:GetPlayers()) do
+	createVisual(targetPlayer)
+end
+
+Players.PlayerAdded:Connect(createVisual)
+
+Players.PlayerRemoving:Connect(function(targetPlayer)
+	local visual = visuals[targetPlayer]
+
+	if visual then
+		visual.Holder:Destroy()
+		visuals[targetPlayer] = nil
 	end
-
-	local screen, onScreen = camera:WorldToViewportPoint(solution.Position)
-	if not onScreen or not moveMouse then return end
-
-	local delta = Vector2.new(screen.X, screen.Y) - screenCenter()
-	local alpha = 1 - math.exp(-settings.Smoothness * dt)
-	moveMouse(delta.X * alpha, delta.Y * alpha)
 end)
 
+----------------------------------------------------------------------
+-- Projection and rendering
+----------------------------------------------------------------------
+
+local function getScreenBounds(character, camera)
+	local boundingCFrame, boundingSize = character:GetBoundingBox()
+	local halfSize = boundingSize * 0.5
+
+	local left = math.huge
+	local top = math.huge
+	local right = -math.huge
+	local bottom = -math.huge
+
+	-- Project all eight corners of the character's bounding box.
+	for x = -1, 1, 2 do
+		for y = -1, 1, 2 do
+			for z = -1, 1, 2 do
+				local localPoint = Vector3.new(
+					halfSize.X * x,
+					halfSize.Y * y,
+					halfSize.Z * z
+				)
+
+				local worldPoint =
+					boundingCFrame:PointToWorldSpace(localPoint)
+
+				local screenPoint =
+					camera:WorldToViewportPoint(worldPoint)
+
+				if screenPoint.Z <= 0 then
+					return nil
+				end
+
+				left = math.min(left, screenPoint.X)
+				top = math.min(top, screenPoint.Y)
+				right = math.max(right, screenPoint.X)
+				bottom = math.max(bottom, screenPoint.Y)
+			end
+		end
+	end
+
+	return left, top, right, bottom
+end
+
+local function isTeammate(targetPlayer)
+	return targetPlayer.Team ~= nil
+		and targetPlayer.Team == localPlayer.Team
+end
+
+local function hideVisual(visual)
+	visual.Holder.Visible = false
+end
+
+local function updateESP()
+	worldContainer.Visible = settings.Enabled
+
+	if not settings.Enabled then
+		return
+	end
+
+	local camera = workspace.CurrentCamera
+	if not camera then
+		for _, visual in pairs(visuals) do
+			hideVisual(visual)
+		end
+		return
+	end
+
+	for targetPlayer, visual in pairs(visuals) do
+		local character = targetPlayer.Character
+		local humanoid = character
+			and character:FindFirstChildOfClass("Humanoid")
+		local rootPart = character
+			and character:FindFirstChild("HumanoidRootPart")
+
+		if not character
+			or not humanoid
+			or not rootPart
+			or humanoid.Health <= 0
+			or (
+				not settings.ShowTeammates
+				and isTeammate(targetPlayer)
+			)
+		then
+			hideVisual(visual)
+			continue
+		end
+
+		local distance = (
+			rootPart.Position - camera.CFrame.Position
+		).Magnitude
+
+		if distance > settings.MaxDistance then
+			hideVisual(visual)
+			continue
+		end
+
+		local rootScreenPoint, onScreen =
+			camera:WorldToViewportPoint(rootPart.Position)
+
+		if not onScreen or rootScreenPoint.Z <= 0 then
+			hideVisual(visual)
+			continue
+		end
+
+		local left, top, right, bottom =
+			getScreenBounds(character, camera)
+
+		if not left then
+			hideVisual(visual)
+			continue
+		end
+
+		local width = right - left
+		local height = bottom - top
+
+		if width < 2 or height < 2 then
+			hideVisual(visual)
+			continue
+		end
+
+		visual.Holder.Visible = true
+
+		-- Rectangular box
+		visual.Box.Visible = settings.Boxes
+		visual.Box.Position = UDim2.fromOffset(left, top)
+		visual.Box.Size = UDim2.fromOffset(width, height)
+
+		visual.BoxStroke.Color = settings.UseTeamColors
+			and targetPlayer.TeamColor.Color
+			or Color3.fromRGB(255, 255, 255)
+
+		-- Name and distance above the box
+		visual.NameLabel.Visible = settings.Names
+		visual.NameLabel.Position = UDim2.fromOffset(
+			(left + right) * 0.5,
+			top - 3
+		)
+
+		visual.NameLabel.Text = string.format(
+			"%s  [%d]",
+			targetPlayer.DisplayName,
+			math.floor(distance + 0.5)
+		)
+
+		-- Vertical health bar on the left side
+		visual.HealthBackground.Visible = settings.HealthBars
+		visual.HealthBackground.Position =
+			UDim2.fromOffset(left - 8, top)
+		visual.HealthBackground.Size =
+			UDim2.fromOffset(5, height)
+
+		local maximumHealth = math.max(humanoid.MaxHealth, 1)
+		local healthRatio = math.clamp(
+			humanoid.Health / maximumHealth,
+			0,
+			1
+		)
+
+		visual.HealthFill.Size =
+			UDim2.new(1, 0, healthRatio, 0)
+
+		visual.HealthFill.BackgroundColor3 =
+			Color3.fromRGB(235, 65, 65):Lerp(
+				Color3.fromRGB(65, 230, 110),
+				healthRatio
+			)
+	end
+end
+
+RunService.RenderStepped:Connect(updateESP)
 refreshPanel()
-genv.CrimAim = { conn = conn, gui = screenGui }
